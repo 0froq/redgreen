@@ -2,7 +2,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, extname } from 'node:path'
 
 import type { Runtime, RunResult } from './runtime.ts'
-import type { RedgreenConfig } from './types.ts'
+import type { RedgreenConfig, TestCaseResult } from './types.ts'
 
 export interface TargetSpecInput {
   ids: string[]
@@ -27,6 +27,32 @@ function isPathShaped(suite: string): boolean {
   return suite.includes('/') || /\.(?:[cm]?[jt]sx?|py|rb|go|rs)$/i.test(suite)
 }
 
+function normalizeCommandWhitespace(text: string): string {
+  let result = ''
+  let quote: "'" | '"' | null = null
+  for (const char of text) {
+    if (quote) {
+      result += char
+      if (char === quote) quote = null
+      continue
+    }
+    if (char === "'" || char === '"') {
+      quote = char
+      result += char
+      continue
+    }
+    if (char === ' ' || char === '\t') {
+      if (result === '' || result.endsWith(' ') || result.endsWith('\t') || result.endsWith('\n')) {
+        continue
+      }
+      result += char
+      continue
+    }
+    result += char
+  }
+  return result.trim()
+}
+
 export function resolveCommandTemplate(
   template: string,
   options: { report: string; targets: string[] },
@@ -34,17 +60,46 @@ export function resolveCommandTemplate(
   const quotedTargets = options.targets.map(shellQuote).join(' ')
   let command = template.replaceAll('{report}', shellQuote(options.report))
   command = command.replaceAll('{targets}', quotedTargets)
-  return command.replace(/\s+/g, ' ').trim()
+  return normalizeCommandWhitespace(command)
 }
 
 export function displayCommandFor(
   template: string,
   options: { reportLabel: string; targets: string[] },
 ): string {
-  const targets = options.targets.join(' ')
-  let command = template.replaceAll('{report}', options.reportLabel)
+  const targets = options.targets.map(shellQuote).join(' ')
+  let command = template.replaceAll('{report}', shellQuote(options.reportLabel))
   command = command.replaceAll('{targets}', targets)
-  return command.replace(/\s+/g, ' ').trim()
+  return normalizeCommandWhitespace(command)
+}
+
+export interface GateDiagnosticsInput {
+  logFile: string
+  result: RunResult
+  targets?: TestCaseResult[]
+}
+
+export function formatGateDiagnostics(options: GateDiagnosticsInput): string[] {
+  const lines = [`log: ${options.logFile}`]
+  const combined = [options.result.stdout, options.result.stderr]
+    .filter(part => part.trim() !== '')
+    .join('\n')
+    .trim()
+  if (combined) {
+    const tail = combined
+      .split('\n')
+      .slice(-10)
+      .map(line => (line.length > 300 ? `${line.slice(0, 300)}...` : line))
+    lines.push('output (tail):', ...tail.map(line => `  ${line}`))
+  }
+  for (const target of options.targets ?? []) {
+    if (target.failure && target.failureKind !== 'assertion') {
+      const excerpt =
+        target.failure.length > 500 ? `${target.failure.slice(0, 500)}...` : target.failure
+      lines.push(`failure excerpt (${target.id}): ${excerpt}`)
+    }
+  }
+  return lines
 }
 
 export interface RunTestsOptions {

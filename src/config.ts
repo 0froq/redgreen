@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
-import { isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 
 import { RedgreenError } from './errors.ts'
 import { repoContext, type RepoContext } from './git.ts'
@@ -163,6 +163,18 @@ export async function loadConfig(ctx: RepoContext): Promise<RedgreenConfig> {
 export function resolveReportPath(ctx: RepoContext, config: RedgreenConfig): string {
   const path = config.report.path
   return isAbsolute(path) ? resolve(path) : resolve(ctx.commonDir, path)
+}
+
+export function resolveSessionReportPath(
+  ctx: RepoContext,
+  config: RedgreenConfig,
+  pr: { owner: string; repo: string; number: number },
+  phase: string,
+): string {
+  const base = resolveReportPath(ctx, config)
+  const ext = extname(base)
+  const stem = basename(base, ext)
+  return join(dirname(base), `${stem}-${pr.owner}-${pr.repo}-${pr.number}-${phase}${ext}`)
 }
 
 export async function writeConfig(root: string, config: RedgreenConfig): Promise<string> {

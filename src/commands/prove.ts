@@ -1,9 +1,9 @@
-import { loadConfig, resolveReportPath } from '../config.ts'
+import { loadConfig, resolveSessionReportPath } from '../config.ts'
 import { EXIT_GATE, EXIT_MANUAL, EXIT_OK } from '../errors.ts'
 import { evaluateRed } from '../gates.ts'
 import { commitAll, currentHead, repoContext, worktreeChanges } from '../git.ts'
 import { loadTestReport, ReportError } from '../report.ts'
-import { runTests } from '../runner.ts'
+import { formatGateDiagnostics, runTests } from '../runner.ts'
 import type { Runtime } from '../runtime.ts'
 import { resolveSession } from '../session.ts'
 import { assertStatus, logPath, transition, writeRecord } from '../state.ts'
@@ -33,7 +33,7 @@ export async function runProve(runtime: Runtime, options: ProveOptions): Promise
     return EXIT_MANUAL
   }
 
-  const reportPath = resolveReportPath(ctx, config)
+  const reportPath = resolveSessionReportPath(ctx, config, record.pr, 'red')
   const logFile = logPath(ctx.commonDir, record.pr, 'red.log')
   const run = await runTests({
     runtime,
@@ -54,6 +54,7 @@ export async function runProve(runtime: Runtime, options: ProveOptions): Promise
     })
   } catch (error) {
     if (error instanceof ReportError) {
+      for (const line of formatGateDiagnostics({ logFile, result: run.result })) runtime.err(line)
       runtime.err(`gate: ${error.message}`)
       return EXIT_GATE
     }
@@ -64,6 +65,13 @@ export async function runProve(runtime: Runtime, options: ProveOptions): Promise
   for (const warning of outcome.warnings) runtime.err(`warning: ${warning}`)
   if (!outcome.ok) {
     for (const reason of outcome.reasons) runtime.err(`gate: ${reason}`)
+    for (const line of formatGateDiagnostics({
+      logFile,
+      result: run.result,
+      targets: outcome.targets,
+    })) {
+      runtime.err(line)
+    }
     runtime.err(`tests command exited ${run.result.code}; working tree left uncommitted`)
     return EXIT_GATE
   }

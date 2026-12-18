@@ -106,6 +106,7 @@ describe('prove and fix flow', () => {
     // No test file yet: the target file is not collected, so the gate rejects.
     expect(await runProve(runtime, { files: ['src/regression.test.ts'] })).toBe(1)
     expect(err.join('\n')).toContain('no reported test cases matched target file')
+    expect(err.join('\n')).toContain('log:')
     expect((await readRecord(common, pr))?.status).toBe('started')
 
     await writeFile(join(worktree, 'src/regression.test.ts'), '// regression test\n')
@@ -130,6 +131,7 @@ describe('prove and fix flow', () => {
     // A fix that introduces a new failure is rejected and left uncommitted.
     await writeFile(join(worktree, 'src/app.txt'), 'breaks-other\n')
     expect(await runFix(runtime)).toBe(1)
+    expect(err.join('\n')).toContain('log:')
     expect((await readRecord(common, pr))?.status).toBe('red')
     expect((await readRecord(common, pr))?.test.green).toBeUndefined()
     expect(gitSync(worktree, ['rev-parse', 'HEAD'])).toBe(red.test.red?.sha)

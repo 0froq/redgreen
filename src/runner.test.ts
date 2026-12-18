@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import {
   displayCommandFor,
+  formatGateDiagnostics,
   resolveCommandTemplate,
   runTests,
   shellQuote,
@@ -59,13 +60,50 @@ describe('command templates', () => {
     ).toBe('runner r.xml')
   })
 
-  it('renders a readable display command', () => {
+  it('renders a readable display command with quoted paths', () => {
     expect(
       displayCommandFor('runner --out={report} {targets}', {
         reportLabel: 'redgreen/report.xml',
         targets: ['src/a.test.ts'],
       }),
     ).toBe('runner --out=redgreen/report.xml src/a.test.ts')
+    expect(
+      displayCommandFor('runner --out={report} {targets}', {
+        reportLabel: 'redgreen/report.xml',
+        targets: ['src/a b.test.ts'],
+      }),
+    ).toBe("runner --out=redgreen/report.xml 'src/a b.test.ts'")
+  })
+
+  it('preserves spaces inside quoted paths', () => {
+    expect(
+      resolveCommandTemplate('runner {targets} {report}', {
+        report: '/tmp/my report.xml',
+        targets: ['src/a  b.test.ts'],
+      }),
+    ).toBe("runner 'src/a  b.test.ts' '/tmp/my report.xml'")
+  })
+
+  it('formats gate diagnostics with the log path, output tail, and unknown excerpts', () => {
+    const lines = formatGateDiagnostics({
+      logFile: '/logs/red.log',
+      result: { code: 1, stdout: 'line1\nline2\nline3', stderr: '' },
+      targets: [
+        {
+          id: 'src/a.test.ts::broken',
+          suite: 'src/a.test.ts',
+          name: 'broken',
+          status: 'failed',
+          failureKind: 'unknown',
+          failure: 'Error: boom',
+        },
+      ],
+    })
+    const text = lines.join('\n')
+    expect(text).toContain('log: /logs/red.log')
+    expect(text).toContain('output (tail):')
+    expect(text).toContain('line3')
+    expect(text).toContain('failure excerpt (src/a.test.ts::broken): Error: boom')
   })
 })
 

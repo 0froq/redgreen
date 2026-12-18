@@ -12,6 +12,7 @@ import {
   loadConfig,
   parseConfig,
   resolveReportPath,
+  resolveSessionReportPath,
   runInit,
 } from './config.ts'
 import type { RepoContext } from './git.ts'
@@ -142,6 +143,39 @@ describe('loadConfig and report path', () => {
     )
     const config = await loadConfig(ctx)
     expect(resolveReportPath(ctx, config)).toBe(join(commonDir, 'redgreen/report.xml'))
+  })
+
+  it('derives a distinct report path per session and phase', () => {
+    const ctx: RepoContext = {
+      root: '/tmp/root',
+      gitDir: '/tmp/root/.git',
+      commonDir: '/tmp/root/.git',
+      mainRoot: '/tmp/root',
+    }
+    const config = {
+      command: 'x',
+      report: { format: 'junit' as const, path: 'redgreen/report.xml' },
+    }
+    const red7 = resolveSessionReportPath(
+      ctx,
+      config,
+      { owner: 'up', repo: 'redgreen', number: 7 },
+      'red',
+    )
+    const green7 = resolveSessionReportPath(
+      ctx,
+      config,
+      { owner: 'up', repo: 'redgreen', number: 7 },
+      'green',
+    )
+    const red8 = resolveSessionReportPath(
+      ctx,
+      config,
+      { owner: 'up', repo: 'redgreen', number: 8 },
+      'red',
+    )
+    expect(red7).toBe('/tmp/root/.git/redgreen/report-up-redgreen-7-red.xml')
+    expect(new Set([red7, green7, red8]).size).toBe(3)
   })
 
   it('keeps absolute report paths as-is', () => {
