@@ -84,3 +84,37 @@ export async function commitAll(runtime: Runtime, cwd: string, message: string):
 export async function currentHead(runtime: Runtime, cwd: string): Promise<string> {
   return gitOk(runtime, ['rev-parse', 'HEAD'], cwd)
 }
+
+export async function lsRemoteHead(
+  runtime: Runtime,
+  url: string,
+  branch: string,
+  cwd: string,
+): Promise<string | undefined> {
+  const result = await gitAuthed(runtime, ['ls-remote', url, `refs/heads/${branch}`], cwd)
+  if (result.code !== 0) {
+    throw new RedgreenError(
+      `git ls-remote failed for ${url}: ${clean(result.stderr || result.stdout)}`,
+    )
+  }
+  const first = result.stdout.trim().split('\n')[0]
+  if (!first) return undefined
+  return first.split('\t')[0]
+}
+
+export async function pushToRemote(
+  runtime: Runtime,
+  url: string,
+  refspec: string,
+  cwd: string,
+): Promise<void> {
+  const result = await gitAuthed(runtime, ['push', url, refspec], cwd)
+  if (result.code !== 0) {
+    throw new RedgreenError(`git push failed: ${clean(result.stderr || result.stdout)}`)
+  }
+}
+
+export async function commitDiff(runtime: Runtime, cwd: string, sha: string): Promise<string> {
+  const result = await gitOk(runtime, ['show', '--format=', '--patch', sha], cwd)
+  return result
+}

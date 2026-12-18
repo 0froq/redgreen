@@ -233,3 +233,91 @@ export async function closePull(
     fields: [['state', 'closed']],
   })
 }
+
+export interface CiInfo {
+  status: 'pending' | 'success' | 'failure' | 'none'
+  url?: string
+}
+
+const FAILED_CONCLUSIONS = new Set([
+  'failure',
+  'timed_out',
+  'cancelled',
+  'action_required',
+  'startup_failure',
+  'stale',
+])
+
+interface CheckRun {
+  status?: string
+  conclusion?: string | null
+  html_url?: string
+  details_url?: string
+}
+
+interface CheckRunsResponse {
+  check_runs?: CheckRun[]
+}
+
+interface CombinedStatus {
+  state?: string
+  statuses?: Array<{ state?: string; target_url?: string }>
+}
+
+export async function fetchCi(
+  runtime: Runtime,
+  repoFullName: string,
+  sha: string,
+): Promise<CiInfo> {
+  const checksUrl = `https://github.com/${repoFullName}/commit/${sha}/checks`
+  const runsResponse = (await ghApi(runtime, `repos/${repoFullName}/commits/${sha}/check-runs`)) as
+    | CheckRunsResponse
+    | undefined
+  const runs = Array.isArray(runsResponse?.check_runs) ? runsResponse.check_runs : []
+  const statusResponse = (await ghApi(runtime, `repos/${repoFullName}/commits/${sha}/status`)) as
+    | CombinedStatus
+    | undefined
+  const statuses = Array.isArray(statusResponse?.statuses) ? statusResponse.statuses : []
+
+  let failedUrl: string | undefined
+  let successUrl: string | undefined
+  let pending = false
+
+  for (const run of runs) {
+    const url = run.html_url || run.details_url
+    if (run.status !== 'completed') {
+      pending = true
+      if (!successUrl && url) successUrl = url
+      continue
+    }
+    if (run.conclusion && FAILED_CONCLUSIONS.has(run.conclusion)) {
+      if (!failedUrl) failedUrl = url
+    } else if (run.conclusion === 'success' && !successUrl && url) {
+      successUrl = url
+    }
+  }
+  for (const entry of statuses) {
+    if (entry.state === 'failure' || entry.state === 'error') {
+      if (!failedUrl) failedUrl = entry.target_url
+    } else if (entry.state === 'pending') {
+      pending = true
+    } else if (entry.state === 'success' && !successUrl) {
+      successUrl = entry.target_url
+    }
+  }
+  if (
+    !failedUrl &&
+    statuses.length > 0 &&
+    (statusResponse?.state === 'failure' || statusResponse?.state === 'error')
+  ) {
+    failedUrl = checksUrl
+  }
+  if (!failedUrl && statuses.length > 0 && statusResponse?.state === 'pending') pending = true
+
+  if (failedUrl) return { status: 'failure', url: failedUrl }
+  if (pending) return { status: 'pending', url: checksUrl }
+  if (successUrl || runs.length > 0 || statuses.length > 0) {
+    return { status: 'success', url: successUrl ?? checksUrl }
+  }
+  return { status: 'none' }
+}

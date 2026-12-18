@@ -71,6 +71,7 @@ export interface PublishRecord {
   testSha: string
   fixSha: string
   forkPr?: ForkPrRecord
+  revert?: { sha?: string; at: string }
 }
 
 export interface CommentRecord {
