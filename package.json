@@ -1,0 +1,37 @@
+{
+  "name": "@froq/redgreen",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Test-first regression proof CLI for pull requests",
+  "license": "MIT",
+  "bin": {
+    "redgreen": "./dist/cli.mjs"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": "^24.21.0 || >=26.0.0"
+  },
+  "packageManager": "pnpm@12.11.2",
+  "scripts": {
+    "build": "vp pack",
+    "dev": "vp pack --watch",
+    "lint": "vp lint",
+    "lint:fix": "vp lint --fix",
+    "fmt": "vp fmt",
+    "fmt:check": "vp fmt --check",
+    "typecheck": "tsc --noEmit",
+    "test": "vp test",
+    "check": "vp run lint && vp run fmt:check && vp run typecheck",
+    "prepublishOnly": "vp run build",
+    "prepare": "vp config"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:dev",
+    "oxlint-flat-config": "catalog:dev",
+    "typescript": "catalog:dev",
+    "vite-plus": "catalog:dev"
+  }
+}
