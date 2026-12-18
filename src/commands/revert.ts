@@ -7,6 +7,7 @@ import {
   pushToRemote,
   repoContext,
   worktreeChanges,
+  type RepoContext,
 } from '../git.ts'
 import { closePull } from '../github.ts'
 import type { Runtime } from '../runtime.ts'
@@ -31,6 +32,7 @@ export async function runRevert(runtime: Runtime, options: RevertOptions = {}): 
   if (publish.mode === 'fork') {
     if (!publish.forkPr) throw new RedgreenError('published fork session has no fork PR to close')
     await closePull(runtime, publish.forkPr)
+    await cleanupWorktree(runtime, ctx, record)
     publish.revert = { at: new Date().toISOString() }
     transition(record, 'reverted')
     await writeRecord(ctx.commonDir, record)
@@ -72,7 +74,13 @@ export async function runRevert(runtime: Runtime, options: RevertOptions = {}): 
     throw new RedgreenError(`git revert commit failed: ${clean(commit.stderr || commit.stdout)}`)
   }
   const revertSha = await currentHead(runtime, record.worktree)
-  await pushToRemote(runtime, remoteUrl, `HEAD:refs/heads/${publish.branch}`, record.worktree)
+  try {
+    await pushToRemote(runtime, remoteUrl, `HEAD:refs/heads/${publish.branch}`, record.worktree)
+  } catch (error) {
+    await git(runtime, ['reset', '--hard', green.sha], record.worktree).catch(() => undefined)
+    throw error
+  }
+  await cleanupWorktree(runtime, ctx, record)
 
   publish.revert = { sha: revertSha, at: new Date().toISOString() }
   transition(record, 'reverted')
@@ -80,4 +88,23 @@ export async function runRevert(runtime: Runtime, options: RevertOptions = {}): 
   runtime.out(`reverted: ${publish.remote}:${publish.branch} at ${revertSha}`)
   runtime.out('status: reverted')
   return EXIT_OK
+}
+
+async function cleanupWorktree(
+  runtime: Runtime,
+  ctx: RepoContext,
+  record: { worktree: string; branch: string },
+): Promise<void> {
+  const remove = await git(
+    runtime,
+    ['worktree', 'remove', '--force', record.worktree],
+    ctx.mainRoot,
+  )
+  if (remove.code !== 0) {
+    runtime.err(
+      `warning: could not remove worktree ${record.worktree}: ${clean(remove.stderr || remove.stdout)}`,
+    )
+    return
+  }
+  await git(runtime, ['branch', '-D', record.branch], ctx.mainRoot)
 }

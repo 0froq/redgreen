@@ -67,7 +67,7 @@ Every command accepts `--pr <url>` to choose a session when more than one exists
 
 - `command`: shell command template. `{report}` is replaced with the absolute report path. `{targets}` is replaced with quoted target test file paths. When the template has no `{targets}`, the runner always runs the full suite and the gates compare failing sets between runs.
 - `report.format`: `junit`, `vitest-json`, `jest-json`, or `custom`.
-- `report.path`: relative to the git common dir (or absolute), so reports never land in the work tree.
+- `report.path`: relative to the git common dir (or absolute), so reports never land in the work tree. Each session and phase gets a unique sibling filename derived from this path.
 - `report.adapter`: path to an adapter module for `custom` (or any format override). Export `parseReport(text, context)` returning an array of test cases.
 - `setup`: optional command run in the new worktree by `start`.
 
@@ -106,4 +106,4 @@ State moves `started -> red -> green -> published -> reverted`. CI state is stor
 - Results are from local runs and may differ from GitHub runners. The comment says so.
 - No web app, slash commands, TUI, or remote test execution in v1.
 - The fork branch is not replayed automatically when the original PR head moves.
-- Reverted worktrees are left in place for inspection.
+- Revert removes the dedicated worktree and local branch after the revert succeeds.

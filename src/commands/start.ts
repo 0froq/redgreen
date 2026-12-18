@@ -26,6 +26,10 @@ export async function runStart(runtime: Runtime, prUrl: string): Promise<number>
   }
 
   const worktree = worktreePath(ctx.commonDir, parsed)
+  if (existingRecord?.status === 'reverted' && existsSync(worktree)) {
+    await git(runtime, ['worktree', 'remove', '--force', worktree], ctx.mainRoot)
+    await git(runtime, ['branch', '-D', existingRecord.branch], ctx.mainRoot)
+  }
   if (existsSync(worktree)) {
     throw new RedgreenError(`worktree already exists: ${worktree}`)
   }

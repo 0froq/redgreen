@@ -1,4 +1,5 @@
-import { writeFile } from 'node:fs/promises'
+import { chmodSync } from 'node:fs'
+import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
@@ -10,10 +11,12 @@ import { runRevert } from './commands/revert.ts'
 import { runStart } from './commands/start.ts'
 import { runStatus } from './commands/status.ts'
 import { runWatch } from './commands/watch.ts'
+import { fetchCi } from './github.ts'
 import { createRuntime } from './runtime.ts'
 import { readRecord, type SessionRecord } from './state.ts'
 import {
   createFixture,
+  fixtureGhLog,
   gitSync,
   readFixtureState,
   updateFixtureState,
@@ -159,6 +162,8 @@ describe('publish fork path', () => {
     const forkPr = state.forkPrCreated as { body: string; title: string }
     expect(forkPr.body).toContain('Evidence for https://github.com/up/redgreen/pull/7.')
     expect(forkPr.body).toContain('No CI run is attached to them.')
+    expect(forkPr.body).toContain(`https://github.com/maint/redgreen/commit/${fixSha}`)
+    expect(forkPr.body).not.toContain('https://github.com/contrib/redgreen/commit/')
     expect(forkPr.title).toContain('up/redgreen#7')
 
     const comments = state.comments as Array<{ body: string }>
@@ -219,6 +224,71 @@ describe('status and CI comment sync', () => {
     expect((state.commentEdits as unknown[]).length).toBe(editCount)
     record = (await readRecord(common, pr)) as SessionRecord
     expect(record.ci?.status).toBe('success')
+  })
+})
+
+describe('CI edge cases', () => {
+  it('treats no CI as terminal on the branch path for status and watch', async () => {
+    const item = await fixture()
+    await updateFixtureState(item, { pushPermission: true })
+    const { runtime, out } = await driveToGreen(item)
+    expect(await runPublish(runtime)).toBe(0)
+
+    out.length = 0
+    expect(await runStatus(runtime)).toBe(0)
+    expect(out.join('\n')).toContain('CI: none')
+    expect(out.join('\n')).toContain('comment updated:')
+    let state = await readFixtureState(item)
+    let edits = state.commentEdits as Array<{ body: string }>
+    expect(edits.at(-1)?.body).toContain('CI: not run')
+
+    out.length = 0
+    expect(await runWatch(runtime, { intervalMs: 5, timeoutMs: 200 })).toBe(0)
+    expect(out.join('\n')).toContain('CI: none')
+    state = await readFixtureState(item)
+    edits = state.commentEdits as Array<{ body: string }>
+    expect(edits.at(-1)?.body).toContain('CI: not run')
+  })
+
+  it('skips CI queries for fork sessions', async () => {
+    const item = await fixture()
+    const { runtime, out } = await driveToGreen(item)
+    expect(await runPublish(runtime)).toBe(0)
+    await rm(item.logFile, { force: true })
+
+    out.length = 0
+    expect(await runStatus(runtime)).toBe(0)
+    expect(out.join('\n')).toContain('CI: none')
+    expect(await runWatch(runtime, { intervalMs: 5, timeoutMs: 200 })).toBe(0)
+    expect(out.join('\n')).toContain('CI: none')
+
+    const calls = await fixtureGhLog(item)
+    const ciCalls = calls.filter(call => call.args.some(arg => /check-runs|\/status/.test(arg)))
+    expect(ciCalls).toEqual([])
+  })
+
+  it('paginates check runs beyond the first page', async () => {
+    const item = await fixture()
+    await updateFixtureState(item, { pushPermission: true })
+    const { runtime, green } = await driveToGreen(item)
+    await updateFixtureState(item, {
+      checkRunPages: [
+        {
+          total_count: 2,
+          check_runs: [
+            { status: 'completed', conclusion: 'success', html_url: 'https://checks/page1-green' },
+          ],
+        },
+        {
+          total_count: 2,
+          check_runs: [
+            { status: 'completed', conclusion: 'failure', html_url: 'https://checks/page2-failed' },
+          ],
+        },
+      ],
+    })
+    const ci = await fetchCi(runtime, 'up/redgreen', green.test.green!.sha)
+    expect(ci).toEqual({ status: 'failure', url: 'https://checks/page2-failed' })
   })
 })
 
@@ -318,6 +388,33 @@ describe('revert', () => {
     await expect(runRevert(runtime)).rejects.toThrow(
       /requires session status published, current status is reverted/,
     )
+
+    // The cleaned-up worktree allows starting the same PR again.
+    expect(await runStart(runtime, item.prUrl)).toBe(0)
+    const restarted = (await readRecord(common, pr))!
+    expect(restarted.status).toBe('started')
+    expect(gitSync(restarted.worktree, ['rev-parse', 'HEAD'])).toBe(item.startSha)
+  })
+
+  it('resets the worktree when the revert push fails and can retry', async () => {
+    const item = await fixture()
+    await updateFixtureState(item, { pushPermission: true })
+    const { runtime, common, green } = await driveToGreen(item)
+    expect(await runPublish(runtime)).toBe(0)
+    const fixSha = green.test.green!.sha
+    const hook = join(item.contribBare, 'hooks', 'pre-receive')
+    await writeFile(hook, '#!/bin/sh\necho denied >&2\nexit 1\n')
+    chmodSync(hook, 0o755)
+
+    await expect(runRevert(runtime)).rejects.toThrow(/git push failed/)
+    const record = (await readRecord(common, pr))!
+    expect(record.status).toBe('published')
+    expect(gitSync(record.worktree, ['rev-parse', 'HEAD'])).toBe(fixSha)
+    expect(gitSync(record.worktree, ['status', '--porcelain'])).toBe('')
+
+    await rm(hook, { force: true })
+    expect(await runRevert(runtime)).toBe(0)
+    expect((await readRecord(common, pr))?.status).toBe('reverted')
   })
 
   it('refuses to revert when the contributor branch moved', async () => {
