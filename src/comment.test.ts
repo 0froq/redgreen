@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  BODY_LIMIT,
   DIFF_LIMIT,
   EXCERPT_LIMIT,
   fenceFor,
@@ -148,6 +149,33 @@ describe('renderComment', () => {
     expect(body.match(/\.\.\. \(truncated\)/g)?.length).toBe(2)
   })
 
+  it('caps huge id lists under the GitHub comment limit', () => {
+    const record = makeRecord()
+    record.test.green!.stillFailing = Array.from(
+      { length: 400 },
+      (_, i) => `src/file-${i}.test.ts::a very long test name ${i}`,
+    )
+    record.test.red!.targetIds = Array.from(
+      { length: 120 },
+      (_, i) => `src/file-${i}.test.ts::target ${i}`,
+    )
+    const body = renderComment({ record, urls, testDiff: 'diff' })
+    expect(body.length).toBeLessThanOrEqual(BODY_LIMIT)
+    expect(body).toContain('... and 90 more')
+    expect(body).toContain('- ... and 370 more')
+  })
+
+  it('caps total body length', () => {
+    const record = makeRecord()
+    record.test.red!.targetIds = Array.from(
+      { length: 30 },
+      (_, i) => `src/huge.test.ts::${'x'.repeat(2500)}-${i}`,
+    )
+    const body = renderComment({ record, urls, testDiff: 'diff' })
+    expect(body.length).toBeLessThanOrEqual(BODY_LIMIT)
+    expect(body).toContain('comment truncated')
+  })
+
   it('throws without complete red/green evidence', () => {
     const record = makeRecord()
     delete record.test.green
@@ -164,11 +192,14 @@ describe('renderForkPrBody', () => {
     const body = renderForkPrBody({
       record,
       prUrl: record.pr.url,
+      commitRepo: 'maint/redgreen',
       testDiff: 'diff --git a/x b/x',
     })
     expect(body).toContain('Evidence for https://github.com/up/redgreen/pull/7.')
     expect(body).toContain('No CI run is attached to them.')
     expect(body).toContain('Evidence: `src/a.test.ts::rejects bad input` fails on')
+    expect(body).toContain('https://github.com/maint/redgreen/commit/')
+    expect(body).not.toContain('https://github.com/contrib/redgreen/commit/')
     expect(body).not.toContain('CI: ')
     expect(renderForkPrTitle(record)).toContain('up/redgreen#7')
   })

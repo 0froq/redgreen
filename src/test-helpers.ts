@@ -170,8 +170,29 @@ if (closePr && method === 'PATCH') {
   save()
   return out({ number: Number(closePr[3]), state: 'closed' })
 }
-const checks = /^repos\\/([^/]+)\\/([^/]+)\\/commits\\/([^/]+)\\/check-runs$/.exec(endpoint)
-if (checks) return out(state.checkRuns ?? { total_count: 0, check_runs: [] })
+const checks = /^repos\\/([^/]+)\\/([^/]+)\\/commits\\/([^/]+)\\/check-runs(?:\\?(.*))?$/.exec(endpoint)
+if (checks) {
+  if (state.checkRunPages) {
+    const page = Number(new URLSearchParams(checks[4] ?? '').get('page') ?? '1')
+    return out(
+      state.checkRunPages[page - 1] ?? {
+        total_count: state.checkRunPages[0].total_count,
+        check_runs: [],
+      },
+    )
+  }
+  return out(state.checkRuns ?? { total_count: 0, check_runs: [] })
+}
+const statuses = /^repos\\/([^/]+)\\/([^/]+)\\/commits\\/([^/]+)\\/statuses(?:\\?(.*))?$/.exec(
+  endpoint,
+)
+if (statuses) {
+  if (state.statusPages) {
+    const page = Number(new URLSearchParams(statuses[4] ?? '').get('page') ?? '1')
+    return out(state.statusPages[page - 1] ?? [])
+  }
+  return out(state.statuses ?? state.combinedStatus?.statuses ?? [])
+}
 const status = /^repos\\/([^/]+)\\/([^/]+)\\/commits\\/([^/]+)\\/status$/.exec(endpoint)
 if (status) return out(state.combinedStatus ?? { state: 'pending', statuses: [] })
 fail('fake gh: unhandled api ' + args.join(' '))

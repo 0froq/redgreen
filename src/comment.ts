@@ -3,6 +3,8 @@ import type { TestCaseResult } from './types.ts'
 
 export const EXCERPT_LIMIT = 1500
 export const DIFF_LIMIT = 4000
+export const BODY_LIMIT = 60_000
+const LIST_LIMIT = 30
 const LOCAL_RESULTS_NOTE =
   '> These results were run locally. Behavior may differ from GitHub runners.'
 
@@ -42,6 +44,30 @@ function targetCaseExcerpts(cases: TestCaseResult[]): string {
   return parts.length > 0 ? parts.join('\n\n') : '(no failing target excerpt in report)'
 }
 
+function formatInlineIds(ids: string[]): string {
+  const shown = ids.slice(0, LIST_LIMIT)
+  const rest = ids.length - shown.length
+  const text = shown.map(id => `\`${id}\``).join(', ')
+  return rest > 0 ? `${text} ... and ${rest} more` : text
+}
+
+function formatStillFailing(ids: string[]): string {
+  if (ids.length === 0) return 'none'
+  const shown = ids.slice(0, LIST_LIMIT)
+  const rest = ids.length - shown.length
+  const lines = shown.map(id => `- \`${id}\``)
+  if (rest > 0) lines.push(`- ... and ${rest} more`)
+  return lines.join('\n')
+}
+
+function capBody(body: string): string {
+  if (body.length <= BODY_LIMIT) return body
+  const marker = '\n\n... (comment truncated; see the local record and commit logs)'
+  const room = BODY_LIMIT - marker.length
+  const cut = body.lastIndexOf('\n', room)
+  return `${body.slice(0, cut > 0 ? cut : room)}${marker}`
+}
+
 function passingCaseExcerpts(cases: TestCaseResult[]): string {
   if (cases.length === 0) return '(no passing target output in report)'
   return cases.map(c => `PASS ${c.id}`).join('\n')
@@ -64,12 +90,11 @@ function evidenceBlock(input: CommentInput, options: { includeCi: boolean }): st
     throw new Error('cannot render evidence without both red and green records')
   }
   const targetIds = red.targetIds.length > 0 ? red.targetIds : green.targetIds
-  const targetList = targetIds.map(id => `\`${id}\``).join(', ')
+  const targetList = formatInlineIds(targetIds)
   const shortTest = red.sha.slice(0, 7)
   const shortFix = green.sha.slice(0, 7)
   const command = record.test.command ?? '(test command)'
-  const stillFailing =
-    green.stillFailing.length > 0 ? green.stillFailing.map(id => `- \`${id}\``).join('\n') : 'none'
+  const stillFailing = formatStillFailing(green.stillFailing)
 
   const lines: string[] = [
     LOCAL_RESULTS_NOTE,
@@ -108,7 +133,7 @@ function evidenceBlock(input: CommentInput, options: { includeCi: boolean }): st
 }
 
 export function renderComment(input: CommentInput): string {
-  return `${evidenceBlock(input, { includeCi: true })}\n`
+  return capBody(`${evidenceBlock(input, { includeCi: true })}\n`)
 }
 
 export function renderForkPrTitle(record: SessionRecord): string {
@@ -116,7 +141,12 @@ export function renderForkPrTitle(record: SessionRecord): string {
   return `test: add failing regression test for ${record.pr.owner}/${record.pr.repo}#${record.pr.number} (${target})`
 }
 
-export function renderForkPrBody(input: Omit<CommentInput, 'urls'> & { prUrl: string }): string {
+export type ForkPrBodyInput = Omit<CommentInput, 'urls'> & {
+  prUrl: string
+  commitRepo: string
+}
+
+export function renderForkPrBody(input: ForkPrBodyInput): string {
   const record = input.record
   const red = record.test.red
   const green = record.test.green
@@ -127,17 +157,19 @@ export function renderForkPrBody(input: Omit<CommentInput, 'urls'> & { prUrl: st
     record,
     testDiff: input.testDiff,
     urls: {
-      testCommitUrl: `https://github.com/${record.pr.headRepo}/commit/${red.sha}`,
-      fixCommitUrl: `https://github.com/${record.pr.headRepo}/commit/${green.sha}`,
+      testCommitUrl: `https://github.com/${input.commitRepo}/commit/${red.sha}`,
+      fixCommitUrl: `https://github.com/${input.commitRepo}/commit/${green.sha}`,
     },
   }
   const block = evidenceBlock(fullInput, { includeCi: false })
-  return [
-    `Evidence for ${input.prUrl}.`,
-    '',
-    'These commits live on a fork branch. No CI run is attached to them.',
-    '',
-    block,
-    '',
-  ].join('\n')
+  return capBody(
+    [
+      `Evidence for ${input.prUrl}.`,
+      '',
+      'These commits live on a fork branch. No CI run is attached to them.',
+      '',
+      block,
+      '',
+    ].join('\n'),
+  )
 }

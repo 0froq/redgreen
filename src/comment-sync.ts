@@ -71,12 +71,33 @@ export interface RefreshCiResult {
   commentUrl?: string
 }
 
+async function syncIfChanged(
+  runtime: Runtime,
+  record: SessionRecord,
+): Promise<{ commentUpdated: boolean; commentUrl?: string }> {
+  let commentUpdated = false
+  let commentUrl = record.comment?.url
+  if (record.comment && record.comment.ciKey !== ciSyncKey(record.ci)) {
+    const sync = await syncComment(runtime, record)
+    commentUpdated = sync.updated
+    commentUrl = sync.url ?? commentUrl
+  }
+  return { commentUpdated, ...(commentUrl ? { commentUrl } : {}) }
+}
+
 export async function refreshCiAndComment(
   runtime: Runtime,
   record: SessionRecord,
 ): Promise<RefreshCiResult> {
   const fixSha = record.test.green?.sha
   if (!fixSha) throw new RedgreenError('cannot check CI without a fix commit')
+
+  if (record.publish?.mode === 'fork') {
+    record.ci = { status: 'none', checkedAt: new Date().toISOString() }
+    const synced = await syncIfChanged(runtime, record)
+    return { status: 'none', ...synced }
+  }
+
   const baseRepo = `${record.pr.owner}/${record.pr.repo}`
   const ci = await fetchCi(runtime, baseRepo, fixSha)
   record.ci = {
@@ -84,21 +105,11 @@ export async function refreshCiAndComment(
     ...(ci.url ? { url: ci.url } : {}),
     checkedAt: new Date().toISOString(),
   }
-  let commentUpdated = false
-  let commentUrl = record.comment?.url
-  if (
-    (ci.status === 'success' || ci.status === 'failure') &&
-    record.comment &&
-    record.comment.ciKey !== ciSyncKey(record.ci)
-  ) {
-    const sync = await syncComment(runtime, record)
-    commentUpdated = sync.updated
-    commentUrl = sync.url ?? commentUrl
-  }
+  const terminal = ci.status === 'success' || ci.status === 'failure' || ci.status === 'none'
+  const synced = terminal ? await syncIfChanged(runtime, record) : { commentUpdated: false }
   return {
     status: ci.status,
     ...(ci.url ? { url: ci.url } : {}),
-    commentUpdated,
-    ...(commentUrl ? { commentUrl } : {}),
+    ...synced,
   }
 }

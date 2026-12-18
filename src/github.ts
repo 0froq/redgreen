@@ -126,7 +126,11 @@ export async function repoExists(runtime: Runtime, repoFullName: string): Promis
   return result.code === 0
 }
 
-export async function ensureFork(runtime: Runtime, upstreamRepo: string): Promise<string> {
+export async function ensureFork(
+  runtime: Runtime,
+  upstreamRepo: string,
+  pollMs = 1000,
+): Promise<string> {
   const user = await currentUser(runtime)
   const repoName = upstreamRepo.split('/')[1] as string
   const forkFullName = `${user}/${repoName}`
@@ -143,7 +147,13 @@ export async function ensureFork(runtime: Runtime, upstreamRepo: string): Promis
       `gh repo fork ${upstreamRepo} failed: ${(result.stderr || result.stdout).trim()}`,
     )
   }
-  return forkFullName
+  for (let attempt = 0; attempt < 15; attempt++) {
+    if (await repoExists(runtime, forkFullName)) return forkFullName
+    await new Promise(resolve => setTimeout(resolve, pollMs))
+  }
+  throw new RedgreenError(
+    `fork ${forkFullName} was created but is not available yet; retry publish in a moment`,
+  )
 }
 
 export async function createForkPr(
@@ -256,12 +266,50 @@ interface CheckRun {
 }
 
 interface CheckRunsResponse {
+  total_count?: number
   check_runs?: CheckRun[]
 }
 
-interface CombinedStatus {
+interface CommitStatus {
   state?: string
-  statuses?: Array<{ state?: string; target_url?: string }>
+  target_url?: string
+}
+
+async function fetchAllCheckRuns(
+  runtime: Runtime,
+  repoFullName: string,
+  sha: string,
+): Promise<CheckRun[]> {
+  const all: CheckRun[] = []
+  for (let page = 1; page <= 20; page++) {
+    const response = (await ghApi(
+      runtime,
+      `repos/${repoFullName}/commits/${sha}/check-runs?per_page=100&page=${page}`,
+    )) as CheckRunsResponse | undefined
+    const runs = Array.isArray(response?.check_runs) ? response.check_runs : []
+    all.push(...runs)
+    const total = typeof response?.total_count === 'number' ? response.total_count : runs.length
+    if (runs.length === 0 || all.length >= total) break
+  }
+  return all
+}
+
+async function fetchAllStatuses(
+  runtime: Runtime,
+  repoFullName: string,
+  sha: string,
+): Promise<CommitStatus[]> {
+  const all: CommitStatus[] = []
+  for (let page = 1; page <= 20; page++) {
+    const response = await ghApi(
+      runtime,
+      `repos/${repoFullName}/commits/${sha}/statuses?per_page=100&page=${page}`,
+    )
+    const statuses = Array.isArray(response) ? (response as CommitStatus[]) : []
+    all.push(...statuses)
+    if (statuses.length < 100) break
+  }
+  return all
 }
 
 export async function fetchCi(
@@ -270,14 +318,8 @@ export async function fetchCi(
   sha: string,
 ): Promise<CiInfo> {
   const checksUrl = `https://github.com/${repoFullName}/commit/${sha}/checks`
-  const runsResponse = (await ghApi(runtime, `repos/${repoFullName}/commits/${sha}/check-runs`)) as
-    | CheckRunsResponse
-    | undefined
-  const runs = Array.isArray(runsResponse?.check_runs) ? runsResponse.check_runs : []
-  const statusResponse = (await ghApi(runtime, `repos/${repoFullName}/commits/${sha}/status`)) as
-    | CombinedStatus
-    | undefined
-  const statuses = Array.isArray(statusResponse?.statuses) ? statusResponse.statuses : []
+  const runs = await fetchAllCheckRuns(runtime, repoFullName, sha)
+  const statuses = await fetchAllStatuses(runtime, repoFullName, sha)
 
   let failedUrl: string | undefined
   let successUrl: string | undefined
@@ -305,14 +347,6 @@ export async function fetchCi(
       successUrl = entry.target_url
     }
   }
-  if (
-    !failedUrl &&
-    statuses.length > 0 &&
-    (statusResponse?.state === 'failure' || statusResponse?.state === 'error')
-  ) {
-    failedUrl = checksUrl
-  }
-  if (!failedUrl && statuses.length > 0 && statusResponse?.state === 'pending') pending = true
 
   if (failedUrl) return { status: 'failure', url: failedUrl }
   if (pending) return { status: 'pending', url: checksUrl }

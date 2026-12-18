@@ -100,7 +100,7 @@ export async function runPublish(runtime: Runtime, options: PublishOptions = {})
       base: record.pr.headBranch,
       head: `${forkOwner}:${branch}`,
       title: renderForkPrTitle(record),
-      body: renderForkPrBody({ record, prUrl: record.pr.url, testDiff }),
+      body: renderForkPrBody({ record, prUrl: record.pr.url, testDiff, commitRepo: remote }),
       cwd: record.worktree,
     })
     forkPr = {

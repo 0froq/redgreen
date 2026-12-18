@@ -34,8 +34,12 @@ export async function runWatch(runtime: Runtime, options: WatchOptions = {}): Pr
     const result = await refreshCiAndComment(runtime, record)
     await writeRecord(ctx.commonDir, record)
 
-    if (result.status === 'success' || result.status === 'failure') {
-      runtime.out(`CI: ${result.status}${result.url ? ` ${result.url}` : ''}`)
+    if (result.status === 'success' || result.status === 'failure' || result.status === 'none') {
+      runtime.out(
+        result.status === 'none'
+          ? 'CI: none'
+          : `CI: ${result.status}${result.url ? ` ${result.url}` : ''}`,
+      )
       if (result.status === 'failure') {
         runtime.err(`CI failed for fix commit ${record.test.green?.sha}`)
       }
