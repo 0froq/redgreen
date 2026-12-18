@@ -20,3 +20,4 @@ catalogs:
     oxlint-flat-config: ^0.4.0
     typescript: ~5.9.3
     vite-plus: 1.10.0
+    vitest: 5.1.2

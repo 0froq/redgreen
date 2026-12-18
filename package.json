@@ -2,7 +2,6 @@
   "name": "@froq/redgreen",
   "version": "0.1.0",
   "private": true,
-  "type": "module",
   "description": "Test-first regression proof CLI for pull requests",
   "license": "MIT",
   "bin": {
@@ -11,10 +10,7 @@
   "files": [
     "dist"
   ],
-  "engines": {
-    "node": "^24.21.0 || >=26.0.0"
-  },
-  "packageManager": "pnpm@12.11.2",
+  "type": "module",
   "scripts": {
     "build": "vp pack",
     "dev": "vp pack --watch",
@@ -32,6 +28,11 @@
     "@types/node": "catalog:dev",
     "oxlint-flat-config": "catalog:dev",
     "typescript": "catalog:dev",
-    "vite-plus": "catalog:dev"
-  }
+    "vite-plus": "catalog:dev",
+    "vitest": "catalog:dev"
+  },
+  "engines": {
+    "node": "^24.21.0 || >=26.0.0"
+  },
+  "packageManager": "pnpm@12.11.2"
 }
