@@ -1,6 +1,13 @@
 import { defineConfig, globalIgnores, recommended } from 'oxlint-flat-config/vite-plus'
 
 export default defineConfig({
+  pack: {
+    entry: {
+      index: 'src/index.ts',
+      cli: 'src/cli.ts',
+    },
+    dts: true,
+  },
   staged: {
     '*': 'vp check --fix',
   },
