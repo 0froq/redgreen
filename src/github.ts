@@ -1,0 +1,235 @@
+import { RedgreenError } from './errors.ts'
+import type { Runtime, RunResult } from './runtime.ts'
+
+export interface PrView {
+  number: number
+  url: string
+  state: string
+  title?: string
+  baseRefName: string
+  baseRefOid: string
+  headRefName: string
+  headRefOid: string
+  headRepository?: { name?: string; nameWithOwner?: string }
+  headRepositoryOwner?: { login?: string }
+  isCrossRepository: boolean
+  maintainerCanModify: boolean
+}
+
+export interface ParsedPrUrl {
+  owner: string
+  repo: string
+  number: number
+  url: string
+}
+
+export function parsePrUrl(url: string): ParsedPrUrl {
+  const match = /^https?:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)(?:\/.*)?$/.exec(
+    url.trim(),
+  )
+  if (!match) throw new RedgreenError(`not a GitHub pull request URL: ${url}`)
+  const owner = match[1] as string
+  const repo = match[2] as string
+  const number = Number(match[3])
+  return { owner, repo, number, url: `https://github.com/${owner}/${repo}/pull/${number}` }
+}
+
+export function headRepoFullName(view: PrView): string {
+  if (view.headRepository?.nameWithOwner) return view.headRepository.nameWithOwner
+  const owner = view.headRepositoryOwner?.login
+  const name = view.headRepository?.name
+  if (owner && name) return `${owner}/${name}`
+  throw new RedgreenError('could not determine the PR head repository from gh pr view')
+}
+
+export async function gh(runtime: Runtime, args: string[], cwd?: string): Promise<RunResult> {
+  return runtime.run('gh', args, { cwd: cwd ?? runtime.cwd })
+}
+
+export async function ghJson(runtime: Runtime, args: string[], cwd?: string): Promise<unknown> {
+  const result = await gh(runtime, args, cwd)
+  if (result.code !== 0) {
+    throw new RedgreenError(
+      `gh ${args.slice(0, 3).join(' ')} failed: ${(result.stderr || result.stdout).trim()}`,
+    )
+  }
+  try {
+    return JSON.parse(result.stdout) as unknown
+  } catch {
+    throw new RedgreenError(`gh ${args.slice(0, 3).join(' ')} returned invalid JSON`)
+  }
+}
+
+const PR_FIELDS = [
+  'number',
+  'url',
+  'state',
+  'title',
+  'baseRefName',
+  'baseRefOid',
+  'headRefName',
+  'headRefOid',
+  'headRepository',
+  'headRepositoryOwner',
+  'isCrossRepository',
+  'maintainerCanModify',
+].join(',')
+
+export async function viewPr(runtime: Runtime, url: string, cwd?: string): Promise<PrView> {
+  const view = (await ghJson(runtime, ['pr', 'view', url, '--json', PR_FIELDS], cwd)) as PrView
+  if (!view || typeof view !== 'object' || typeof view.headRefOid !== 'string') {
+    throw new RedgreenError('gh pr view returned an unexpected payload')
+  }
+  return view
+}
+
+export async function ghApi(
+  runtime: Runtime,
+  endpoint: string,
+  options: { method?: string; fields?: Array<[string, string]>; cwd?: string } = {},
+): Promise<unknown> {
+  const args = ['api', endpoint]
+  if (options.method) args.push('-X', options.method)
+  for (const [key, value] of options.fields ?? []) args.push('-f', `${key}=${value}`)
+  const result = await gh(runtime, args, options.cwd)
+  if (result.code !== 0) {
+    throw new RedgreenError(`gh api ${endpoint} failed: ${(result.stderr || result.stdout).trim()}`)
+  }
+  const text = result.stdout.trim()
+  if (!text) return undefined
+  try {
+    return JSON.parse(text) as unknown
+  } catch {
+    return text
+  }
+}
+
+export async function repoPushPermission(runtime: Runtime, repoFullName: string): Promise<boolean> {
+  try {
+    const repo = (await ghApi(runtime, `repos/${repoFullName}`)) as {
+      permissions?: { push?: boolean }
+    }
+    return repo?.permissions?.push === true
+  } catch {
+    return false
+  }
+}
+
+export async function currentUser(runtime: Runtime): Promise<string> {
+  const user = (await ghApi(runtime, 'user')) as { login?: string }
+  if (!user?.login) throw new RedgreenError('gh api user did not return a login')
+  return user.login
+}
+
+export async function repoExists(runtime: Runtime, repoFullName: string): Promise<boolean> {
+  const result = await gh(runtime, ['api', `repos/${repoFullName}`])
+  return result.code === 0
+}
+
+export async function ensureFork(runtime: Runtime, upstreamRepo: string): Promise<string> {
+  const user = await currentUser(runtime)
+  const repoName = upstreamRepo.split('/')[1] as string
+  const forkFullName = `${user}/${repoName}`
+  if (await repoExists(runtime, forkFullName)) return forkFullName
+  const result = await gh(runtime, [
+    'repo',
+    'fork',
+    upstreamRepo,
+    '--clone=false',
+    '--remote=false',
+  ])
+  if (result.code !== 0) {
+    throw new RedgreenError(
+      `gh repo fork ${upstreamRepo} failed: ${(result.stderr || result.stdout).trim()}`,
+    )
+  }
+  return forkFullName
+}
+
+export async function createForkPr(
+  runtime: Runtime,
+  options: { repo: string; base: string; head: string; title: string; body: string; cwd?: string },
+): Promise<{ number: number; url: string }> {
+  const result = await gh(
+    runtime,
+    [
+      'pr',
+      'create',
+      '--repo',
+      options.repo,
+      '--base',
+      options.base,
+      '--head',
+      options.head,
+      '--title',
+      options.title,
+      '--body',
+      options.body,
+    ],
+    options.cwd,
+  )
+  if (result.code !== 0) {
+    throw new RedgreenError(
+      `gh pr create failed for ${options.repo} (${options.base} <- ${options.head}): ${(result.stderr || result.stdout).trim()}`,
+    )
+  }
+  const match = /https:\/\/github\.com\/[^\s]+\/pull\/(\d+)/.exec(
+    `${result.stdout}\n${result.stderr}`,
+  )
+  if (!match) {
+    throw new RedgreenError(
+      `gh pr create did not print a pull request URL: ${result.stdout.trim()}`,
+    )
+  }
+  return { number: Number(match[1]), url: match[0] }
+}
+
+export interface CommentResult {
+  id: string
+  url?: string
+}
+
+export async function createComment(
+  runtime: Runtime,
+  baseRepo: { owner: string; repo: string; number: number },
+  body: string,
+): Promise<CommentResult> {
+  const result = (await ghApi(
+    runtime,
+    `repos/${baseRepo.owner}/${baseRepo.repo}/issues/${baseRepo.number}/comments`,
+    {
+      method: 'POST',
+      fields: [['body', body]],
+    },
+  )) as { id?: number | string; html_url?: string }
+  if (result?.id === undefined)
+    throw new RedgreenError('GitHub comment creation did not return an id')
+  return { id: String(result.id), ...(result.html_url ? { url: result.html_url } : {}) }
+}
+
+export async function updateComment(
+  runtime: Runtime,
+  baseRepo: { owner: string; repo: string },
+  id: string,
+  body: string,
+): Promise<CommentResult> {
+  const result = (await ghApi(
+    runtime,
+    `repos/${baseRepo.owner}/${baseRepo.repo}/issues/comments/${id}`,
+    {
+      method: 'PATCH',
+      fields: [['body', body]],
+    },
+  )) as { id?: number | string; html_url?: string }
+  return { id: String(result?.id ?? id), ...(result?.html_url ? { url: result.html_url } : {}) }
+}
+
+export async function closePull(
+  runtime: Runtime,
+  pr: { owner: string; repo: string; number: number },
+): Promise<void> {
+  await ghApi(runtime, `repos/${pr.owner}/${pr.repo}/pulls/${pr.number}`, {
+    method: 'PATCH',
+    fields: [['state', 'closed']],
+  })
+}

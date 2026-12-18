@@ -28,12 +28,14 @@ export interface RuntimeOptions {
 }
 
 export function createRuntime(options: RuntimeOptions = {}): Runtime {
+  const env = options.env ?? process.env
   return {
     cwd: options.cwd ?? process.cwd(),
-    env: options.env ?? process.env,
+    env,
     out: options.out ?? ((line: string) => process.stdout.write(`${line}\n`)),
     err: options.err ?? ((line: string) => process.stderr.write(`${line}\n`)),
-    run: (command, args, runOptions = {}) => runProcess(command, args, runOptions),
+    run: (command, args, runOptions = {}) =>
+      runProcess(command, args, { ...runOptions, env: { ...env, ...runOptions.env } }),
   }
 }
 

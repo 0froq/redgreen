@@ -54,3 +54,33 @@ export async function gitOk(runtime: Runtime, args: string[], cwd = runtime.cwd)
 export function clean(text: string): string {
   return text.trim().split('\n').slice(-3).join(' | ')
 }
+
+export const GH_CREDENTIAL_CONFIG = 'credential.https://github.com.helper=!gh auth git-credential'
+
+export async function gitAuthed(runtime: Runtime, args: string[], cwd = runtime.cwd) {
+  return runtime.run('git', ['-c', GH_CREDENTIAL_CONFIG, ...args], { cwd })
+}
+
+export async function worktreeChanges(runtime: Runtime, cwd: string): Promise<string> {
+  const result = await git(runtime, ['status', '--porcelain'], cwd)
+  if (result.code !== 0) {
+    throw new RedgreenError(`git status failed: ${clean(result.stderr || result.stdout)}`)
+  }
+  return result.stdout.trim()
+}
+
+export async function commitAll(runtime: Runtime, cwd: string, message: string): Promise<string> {
+  const add = await git(runtime, ['add', '-A'], cwd)
+  if (add.code !== 0) {
+    throw new RedgreenError(`git add failed: ${clean(add.stderr || add.stdout)}`)
+  }
+  const commit = await git(runtime, ['commit', '-m', message], cwd)
+  if (commit.code !== 0) {
+    throw new RedgreenError(`git commit failed: ${clean(commit.stderr || commit.stdout)}`)
+  }
+  return gitOk(runtime, ['rev-parse', 'HEAD'], cwd)
+}
+
+export async function currentHead(runtime: Runtime, cwd: string): Promise<string> {
+  return gitOk(runtime, ['rev-parse', 'HEAD'], cwd)
+}
