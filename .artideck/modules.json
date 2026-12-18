@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "modules": [
+    {
+      "id": "config-init",
+      "name": "Config and init",
+      "description": "Repository configuration loading, runner detection, and redgreen init.",
+      "paths": ["src/config.ts", "src/commands/init.ts"],
+      "aliases": []
+    },
+    {
+      "id": "test-reports",
+      "name": "Test reports",
+      "description": "Parsing JUnit XML, vitest/jest JSON, and custom adapters into canonical test cases.",
+      "paths": ["src/report.ts"],
+      "aliases": []
+    },
+    {
+      "id": "evidence-gates",
+      "name": "Evidence gates",
+      "description": "Target selection, red gate, green gate, and failing-set differences.",
+      "paths": ["src/gates.ts"],
+      "aliases": []
+    },
+    {
+      "id": "sessions-comments",
+      "name": "Sessions and comments",
+      "description": "Session record storage, state transitions, and generated PR comments.",
+      "paths": ["src/state.ts", "src/comment.ts", "src/comment-sync.ts"],
+      "aliases": []
+    },
+    {
+      "id": "workflow-cli",
+      "name": "Workflow and CLI",
+      "description": "CLI dispatch, git worktrees, GitHub calls, runner execution, and publish/watch/revert commands.",
+      "paths": [
+        "src/cli.ts",
+        "bin.mjs",
+        "src/commands/**",
+        "src/github.ts",
+        "src/git.ts",
+        "src/runner.ts",
+        "src/session.ts"
+      ],
+      "aliases": []
+    }
+  ]
+}

@@ -1,0 +1,277 @@
+<doc>
+  <h1 id="g6foozBV">PR 回归测试先行流程 CLI 设计</h1>
+  <p id="rR1gbjWX">一个给维护者和 agent 用的命令行工具：在 review 一个 PR 时，先补一个在 PR head 上失败的回归测试并证明它失败，再提交修复让它通过，然后把红和绿的证据一次性发布到 PR 评论。本地运行、两个 commit、评论由代码生成。暂用名 <code>redgreen</code>，名字还没定。</p>
+  <h2 id="zUpb_1oY">为什么做</h2>
+  <p id="AKstJumD">维护者读 PR 发现疑似 bug 时，用文字描述问题沟通效率低。而一个 ready for review 的 PR，其测试集本来是全绿的。补一个在 PR 当前 tip 上会跑失败的用例，是把“这里有问题”变成可执行证据的最短路径。对方认可这个用例合理，就等于承认实现有问题。</p>
+  <p id="QpcASlj8">这套流程由两步组成，且两个提交的顺序固定：</p>
+  <ol id="aSCuocZx">
+    <li id="heNDP1OD">test commit：新增回归测试，在 PR 原实现上断言失败。</li>
+    <li id="gzwRNgaY">fix commit：修复实现，使该测试通过，且不引入新的失败。</li>
+  </ol>
+  <p id="N1U914-S">工具把繁琐、需要机器判断的部分接管：跑测试、解析结果、判定红的绿、算失败集合差异、创建提交、推送、生成并发送评论。agent 只负责需要人判断的两件事：写回归测试和写修复。</p>
+  <h2 id="duUqw771">目标与非目标</h2>
+  <h4 id="uc7s0yA_">目标</h4>
+  <ul id="12Y_OmND">
+    <li id="LVOKP-Px">在一个真实 PR 上从取 head 走到发布评论，全程由 CLI 驱动。</li>
+    <li id="pfH_qRHE">红和绿由测试实际运行结果判定，CLI 在门槛不过时拒绝继续。</li>
+    <li id="BfUgAqa5">评论内容全部从本地记录生成，agent 没有编写评论或 PR 描述的接口。</li>
+    <li id="OWB3dtt4">有写权限直接推到贡献者分支；没有写权限推到自己 fork 的分支并向贡献者分支开 PR。</li>
+    <li id="rshIHc9x">配套技能放进 <code>skills-pack</code>，让 agent 按同一套步骤工作。</li>
+  </ul>
+  <h4 id="MtHBL6hP">非目标（v1 不做）</h4>
+  <ul id="cUgKdt5X">
+    <li id="CcI3Td5e">Web app、站点按钮、评论 slash 命令监听。这些需要常驻服务，等 CLI 跑顺、记录字段稳定后再考虑。</li>
+    <li id="SWh_lNbY">TUI。先做纯文本、非交互、带明确退出码的 CLI。</li>
+    <li id="IdPbdBY5">在远程机器上跑测试。</li>
+    <li id="PIYXbC7q">要求 PR 最终全量测试全绿。别人的分支可能有既有失败。</li>
+  </ul>
+  <h2 id="BkFxFK1a">核心约束</h2>
+  <h4 id="cxanQkd0">本地跑测试</h4>
+  <p id="-Rr04pCe">红和绿都在维护者本机跑。不推一个故意失败的 commit 去等 CI 变红，避免轮询、避免弄红别人的分支、避免和作者 mid-flight 的推送竞态。CI 只对最终提交做绿态确认。评论里必须声明结果是本地跑出的，可能与 GitHub runner 有差异。</p>
+  <h4 id="zAn6rjPy">两个 commit，线性叠加在 PR head 上</h4>
+  <p id="XWyI3Ven">作者复查本地红结果时，可以直接 checkout test commit 自己跑一遍。合成一个 commit 就只剩单方面的失败声明。因此两段状态各自独立提交，fix 不改动 test commit。</p>
+  <h4 id="XbnNEGZf">agent 只写测试和修复</h4>
+  <p id="h9o4ve4i">CLI 负责运行、判定、提交、推送、评论。评论、fork PR 描述均由 CLI 根据记录生成。agent 只提供测试改动、修复改动和提交信息。</p>
+  <h4 id="_L7mGK1z">一次发布</h4>
+  <p id="4-XXJvER">publish 时两个 commit 一起推，中间不停下来等作者确认。作者不同意时自行撤回或改分支，维护者可用 <code>revert</code> 撤回。确认用例合理这一步由展示出来的证据承担，不靠额外的一轮等待。</p>
+  <h4 id="8JJnTA7c">失败集合差异</h4>
+  <p id="PyxMBGRn">只有当测试范围只能跑全量时，用两次运行的失败集合做比较，而不是要求“前红后绿”整棵树。门槛是目标测试从失败变为通过，且没有新增失败。</p>
+  <h2 id="66-DIHmU">流程</h2>
+  <mermaid id="cmnurmHl">flowchart LR
+  start([start]) --&gt; prove[prove]
+  prove --&gt;|目标测试断言失败| red[(红记录&lt;br/&gt;test commit)]
+  prove --&gt;|测试通过或无法判定| agent[agent 修改测试]
+  agent --&gt; prove
+  red --&gt; fix[fix]
+  fix --&gt;|目标通过且无新增失败| green[(绿记录&lt;br/&gt;fix commit)]
+  fix --&gt;|仍有失败| agent2[agent 修改修复]
+  agent2 --&gt; fix
+  green --&gt; publish[publish]
+  publish --&gt; comment[发布评论]
+  publish --&gt; ci[CI 跑最终提交]
+  ci --&gt;|绿| edit[原地编辑评论补 CI 链接]
+</mermaid>
+  <h2 id="Jnj25VfF">命令形状</h2>
+  <p id="SF0oFs7b">所有写操作都通过 CLI；不直接改状态文件。命令输出给人看，同时用退出码区分成功、门槛未过、需要人工处理。</p>
+  <table id="Be_e8uSa">
+    <tr>
+      <th>
+        <p>命令</p>
+      </th>
+      <th>
+        <p>做什么</p>
+      </th>
+      <th>
+        <p>拒绝条件</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p><code>init</code></p>
+      </td>
+      <td>
+        <p>在仓库里生成配置文件，尝试识别测试 runner，写出测试命令模板和报告输出位置。</p>
+      </td>
+      <td>
+        <p>已有配置时覆盖需确认。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>start &lt;pr-url&gt;</code></p>
+      </td>
+      <td>
+        <p>解析 PR 的 head 仓库、分支和 SHA。在专用 worktree 里建好分支并记录 base、head SHA。如果配置了 setup 命令，执行它准备依赖。不碰维护者当前的 checkout。</p>
+      </td>
+      <td>
+        <p>worktree 或会话已存在且未结束；PR 已关闭；取不到 head。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>prove</code></p>
+      </td>
+      <td>
+        <p>在当前工作树上跑测试，解析结构化报告。确认目标测试存在且因断言失败（不是编译或收集错误）。门槛过了就把工作树改动提交为 test commit，并记录红：目标用例 ID、全部失败用例集合、断言原文、完整日志路径。</p>
+      </td>
+      <td>
+        <p>报告缺失或不可解析；目标测试没有出现在报告里；目标测试通过；只有错误没有断言失败。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>fix</code></p>
+      </td>
+      <td>
+        <p>跑测试并和红记录比较。确认目标测试已通过，且 fix 后的失败集合减去 fix 前的失败集合为空。门槛过了就把改动提交为 fix commit，记录绿和失败集合差异，包括保留的既有失败。</p>
+      </td>
+      <td>
+        <p>目标测试仍失败；出现红记录之外的新失败；工作树里没有可提交的修复。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>publish</code></p>
+      </td>
+      <td>
+        <p>检查会话完整、工作树干净。PR 头仍等于 start 记录的 SHA 时推送两个 commit。有写权限（或作者允许维护者编辑）推到贡献者分支；否则推到自己 fork 的分支，向贡献者分支开 PR，再在原 PR 发评论。创建一条评论并保存其 ID。</p>
+      </td>
+      <td>
+        <p>缺少红的记录的或绿的记录；PR 头在流程中移动过；推送被拒（非 fast-forward、无权限）。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>status</code></p>
+      </td>
+      <td>
+        <p>展示两个 SHA、PR 头是否仍匹配、最终提交上的 CI 状态、评论是否存在。若 CI 已完成且评论还没更新，就补上链接。</p>
+      </td>
+      <td>
+        <p>无。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>watch</code></p>
+      </td>
+      <td>
+        <p>阻塞等待最终提交的 CI 结束，完成后编辑评论补上 CI 结论链接（成功或失败都写，失败要说明）。用于让评论最终带上机器可查的绿态或失败链接。</p>
+      </td>
+      <td>
+        <p>超时；PR 被关闭。中断不影响已保存的记录。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>revert</code></p>
+      </td>
+      <td>
+        <p>维护者手动撤回。有写权限时把 test 和 fix 两个提交 revert 成一个提交推到贡献者分支。fork 路径关闭那个 fork PR。本地记录标记为已撤回。</p>
+      </td>
+      <td>
+        <p>分支已经不在记录的提交上；没有可撤回的发布。</p>
+      </td>
+    </tr>
+  </table>
+  <p id="7rIKVlBA">agent 不需要也不应该直接调用 git 去改写已提交的 test commit 或 fix commit。门槛未过时改动留在工作树里，agent 继续修改后重跑命令。需要重置整个会话时由人处理。</p>
+  <h2 id="BVSPdYu-">测试执行与判定</h2>
+  <h4 id="pxjYqNJD">结构化报告</h4>
+  <p id="4wM-m90R">从测试 runner 输出的结构化报告里取测试 ID 和断言文本，不从日志里猜测试名。JUnit XML 作为通用格式，同时允许配置其他 JSON 格式和适配器。配置内容包括：测试命令模板、报告文件位置、追加参数的占位符、可选的 setup 命令。命令能跑单个文件或单个用例时，agent 通过参数只跑受影响范围；不能时跑全量并做失败集合差异。</p>
+  <h4 id="3B8I3i4c">目标测试如何确定</h4>
+  <p id="zwB3Msit">agent 写的测试文件（或显式传入的测试 ID）决定目标用例集。prove 要求这些用例出现在报告里且是失败状态。报告里只有 error 没有 failure，或者目标用例根本没被收集，都视为门槛不过。</p>
+  <h4 id="EyjdzxXc">红绿门槛的形式化</h4>
+  <ul id="nXR4Mbc8">
+    <li id="lkNTWkXG">红：<code>target ⊆ failing(test)</code>，且失败原因为断言而非运行错误。</li>
+    <li id="qNOpTatH">绿：<code>target ∩ failing(fix) = ∅</code>，且 <code>failing(fix) \ failing(test) = ∅</code>。</li>
+    <li id="st25Rfu9">绿记录额外保留 <code>failing(test) \ failing(fix)</code> 以外的既有失败 <code>failing(fix)</code>，在评论里列出，不声称它们变好了。</li>
+  </ul>
+  <p id="HXIYYRMP">失败原因靠报告里的失败类型区分（断言失败与 error 分开）。无法区分的 runner 至少在摘录里给出失败原文，由命令输出提醒 agent 人工确认这不是语法或依赖错误。</p>
+  <h2 id="0Fzb44B6">评论</h2>
+  <p id="D-g3wRWn">publish 时创建一条评论，之后只在原地编辑补 CI 链接。评论是英文默认，模板由 CLI 生成。评论只引用记录里的 SHA、测试名和真实输出，不写维护者的主观描述，也不声称本地结果等同于 GitHub runner。</p>
+  <codeblock id="QgRDfBOE" lang="md">
+&gt; These results were run locally. Behavior may differ from GitHub runners.
+
+Evidence: `&lt;target test&gt;` fails on [&lt;test-commit&gt;](url) and passes on [&lt;fix-commit&gt;](url).
+
+&lt;details&gt;&lt;summary&gt;Regression test&lt;/summary&gt;
+
+```diff
+test commit diff
+```
+
+&lt;/details&gt;
+
+Failing before (`&lt;test-sha&gt;`):
+```
+assertion excerpt
+```
+
+Passing after (`&lt;fix-sha&gt;`):
+```
+pass output excerpt
+```
+
+Still failing (unchanged, pre-existing): list or &quot;none&quot;.
+
+Reproduce:
+```sh
+git checkout &lt;test-sha&gt; &amp;&amp; &lt;test command&gt;   # fails
+git checkout &lt;fix-sha&gt; &amp;&amp; &lt;test command&gt;    # passes
+```
+
+CI: pending / [green](url) / [failed](url)
+</codeblock>
+  <p id="WTsETpKN">fork 路径下评论还带 fork PR 的链接。完整日志只留在本地，评论里放截断到合理长度的断言摘录和通过输出，并保留完整结果可复现的两个 SHA。</p>
+  <p id="ImPass01"><ref verify="redgreen-cli" to="bR1r9K2NN51dTdq6IGkuU" /> 实现中 Passing after 使用报告生成的 PASS 行，不附真实通过输出摘录。</p>
+  <h2 id="7ql4Cohl">推送路径</h2>
+  <h4 id="9srJT2WO">有写权限</h4>
+  <p id="whZmciZP">目标 PR 的 head 在维护者可写的仓库，或贡献者开启了允许维护者编辑。要求分支头仍是 start 记录的 SHA，fast-forward 推上去，test commit 在前 fix commit 在后。若作者在此期间 force-push 过，拒绝并提示重新开始。</p>
+  <h4 id="d1x-Sk8-">没有写权限</h4>
+  <p id="fo9JmLT4">把同样两个 commit 推到维护者自己 fork 的 <code>pr-&lt;n&gt;</code> 分支。向贡献者 fork 的 PR 分支开一个跨 fork PR，PR 描述的来源和证据由 CLI 生成并注明没有 CI 运行。然后在原 PR 发评论并链接这个 fork PR注册作者的可见入口。原 PR 头移动后 fork PR 需要重放时不在 v1 自动处理，status 要报告“base 变了”。</p>
+  <p id="ImCi0001"><ref verify="redgreen-cli" to="bR1r9K2NN51dTdq6IGkuU" /> 无 CI 或 fork 路径下 CI 状态记为 none，评论写 CI: not run，watch 立即结束。</p>
+  <h2 id="ws7BJZWb">记录与本地状态</h2>
+  <ul id="Q0Q-0wbC">
+    <li id="rqgWQ8bV">每条会话一个 JSON 记录加原始测试日志，放在仓库 git 目录内，不进 PR 分支，也不在工作树里。</li>
+    <li id="1p4d68sn">记录包括：PR 身份、base 与 start 时的 head SHA、test commit 与 fix commit SHA、工作路径、测试命令、红和绿的失败集合与目标断言摘录、源日志路径、失败集合差异、评论 ID、发布方式、fork PR 链接（如有）、当前状态。</li>
+    <li id="SYqYaUx6">状态字段至少区分：started、red、green、published、reverted。CI 完成情况单独存，不改写红绿证据。</li>
+    <li id="yRLxomi7">将来 web app 直接上传这份 JSON，所以字段命名以展示和审计为准，不塞临时解析产物。</li>
+  </ul>
+  <h2 id="CURn6tlI">Skills</h2>
+  <p id="wSZ4C1qL">在 <code>skills-pack</code> 加一个主技能（暂名 <code>froq-redgreen</code>），不按步骤拆成多个。它只讲 agent 怎么做，不重复 CLI 已保证的判定逻辑。</p>
+  <ul id="zHQYJPdZ">
+    <li id="Hzu9hb8p">先读 PR 意图和现有测试，提出尖锐的 bug 假设，再写最小的针对公共行为的回归测试。</li>
+    <li id="v0yn8NLX">测试要确定性，不依赖 sleep 和内部实现细节。失败必须来自断言，不能在修复前靠崩溃或语法错误通过门槛。</li>
+    <li id="8wgjSg9w">按 CLI 的步骤调用命令，读退出码和拒绝原因。测试已经通过说明假设或测试有误；出现新失败说明修复引入了回归；门槛未过时在保留工作树状态下继续改。</li>
+    <li id="wt4fT6en">修复只改实现，不修改刚写的测试来让门槛通过。</li>
+    <li id="ES5c7X9L">不写评论、不写 PR 描述、不编造任何结果；发布只通过 CLI。</li>
+  </ul>
+  <p id="oOUU5fj8">在 <code>froq-review</code> 里加一处指向这个技能的提示，不复制内容。</p>
+  <p id="ImSkil01"><ref verify="redgreen-cli" to="bR1r9K2NN51dTdq6IGkuU" /> 技能草稿在仓库 <code>skills/froq-redgreen/SKILL.md</code>，尚未复制到 <code>skills-pack</code> 或在 <code>froq-review</code> 加提示。</p>
+  <h2 id="xAsVn_Lt">命名（未定）</h2>
+  <p id="39d6vY1a">工具暂叫 <code>redgreen</code>，文档里的命令都按这个名字写。备选方向：</p>
+  <ul id="kKiTf4ZC">
+    <li id="SBsUlZFk"><code>redgreen</code>：直白，指向红后绿的提交顺序和 TDD 语境。npm 上已有同名包，若发布需换 scope 或换名。</li>
+    <li id="RcPqIDHj"><code>redfirst</code>：强调测试先失败。npm 上没有同名包。</li>
+    <li id="nxKKkBH4"><code>counterexample</code>：回归测试就是该 PR 正确性的反例，含义准确但偏长，短命令可用缩写。</li>
+    <li id="Jf_KfTFU"><code>witness</code>：测试作为证人。短，但词义偏泛。</li>
+    <li id="dIG8FJra"><code>exhibit</code>：呈堂证据的意味。偏泛。</li>
+  </ul>
+  <p id="RQafSnGo">决定名字后替换命令名、配置文件名和技能名即可，不改变本文其他内容。</p>
+  <p id="ImName01"><ref verify="redgreen-cli" to="bR1r9K2NN51dTdq6IGkuU" /> 实现暂用 <code>@froq/redgreen</code> 和命令 <code>redgreen</code>，名字仍待确认。</p>
+  <h2 id="KSj4_KU8">留给实现 agent 的决定</h2>
+  <ul id="vhMZvoO3">
+    <li id="m8xl3wNd">仓库名、CLI 名和 npm 包范围，以人选定为准；实现按 <code>froq-create-repo</code> 和 <code>froq-stack</code> 脚手架。</li>
+    <li id="VcUgNK6a">GitHub 认证和 API 调用默认复用 <code>gh</code> 的登录态，推送和评论都通过它，不引入 GitHub App。</li>
+    <li id="st4JdYiu">v1 内置哪些 runner 预设、配置文件的精确 schema。</li>
+    <li id="diKbbyYJ">跨语言“断言失败与运行错误”的区分方式，以及测试 ID 的规范形式。</li>
+    <li id="X9F2ZeMw">目标测试的文件或 ID 选择用什么参数形式传。</li>
+    <li id="lKOWIHV5">评论摘录的截断长度和日志存放的清理策略。</li>
+    <li id="oiOWRhhs">CLI 自身的门槛判定、集合差异、评论渲染、状态转换要有测试，这是工具可信的基础。</li>
+  </ul>
+  <h2 id="ImNotes1">实现结论</h2>
+  <p id="ImRef001"><ref verify="redgreen-cli" to="bR1r9K2NN51dTdq6IGkuU" /></p>
+  <p id="ImSum001">已实现 TypeScript CLI（包名暂定 <code>@froq/redgreen</code>，命令 <code>redgreen</code>）。例检：<code>pnpm check</code> 通过，<code>pnpm test</code> 86/86 通过，<code>pnpm build</code> 通过。</p>
+  <h4 id="ImDiffH1">与设计的差异</h4>
+  <ul id="ImDiff01">
+    <li id="ImDiff02">无 CI 或 fork 路径下 CI 状态记为 none，评论写 <code>CI: not run</code>，watch 立即结束；避免 pending 卡住和空等超时。</li>
+    <li id="ImDiff03">评论的 Passing after 使用报告生成的 PASS 行，未附真实通过输出摘录；记录只保存通过状态。</li>
+    <li id="ImDiff04">退出码为 0 成功、1 门槛未过、2 拒绝或需人工或错误；外部命令失败归入 2。</li>
+    <li id="ImDiff05">包名暂用 <code>@froq/redgreen</code>，命令名 <code>redgreen</code>；最终命名待确认。</li>
+  </ul>
+  <h4 id="ImOpenH1">设计留空项及落定</h4>
+  <ul id="ImOpen01">
+    <li id="ImOpen02">配置为 <code>redgreen.config.json</code>，字段 <code>runner</code>、<code>command</code>、<code>report.format/path/adapter</code>、<code>setup</code>。</li>
+    <li id="ImOpen03">预设 vitest、jest、pytest、generic；支持 JUnit XML、vitest-json、jest-json 和自定义 adapter。</li>
+    <li id="ImOpen04">测试 ID 为 <code>&lt;suite&gt;::&lt;name&gt;</code>；JUnit 用 <code>classname</code> 作 suite，JSON 用相对文件路径。</li>
+    <li id="ImOpen05">目标选择用 <code>--file &lt;path&gt;</code> 和 <code>--id &lt;test-id&gt;</code>；fix 复用 prove 记录的目标。</li>
+    <li id="ImOpen06">评论摘录截断 1500 字符、diff 4000 字符、列表 30 条、总长 60000 字符；完整日志留在 git 目录。</li>
+    <li id="ImOpen07">配置报告路径相对 git common dir，每会话和阶段加后缀防并发覆盖。</li>
+  </ul>
+  <h4 id="ImPitH01">过程中的坑</h4>
+  <ul id="ImPit01">
+    <li id="ImPit02">JUnit 正则解析需要校验报告完整性和失败文本类型，否则截断报告或收集错误会被当成通过。</li>
+    <li id="ImPit03">无 CI 时 GitHub combined status 也返回 pending，必须按空检查列表判为 none。</li>
+  </ul>
+</doc>
+
