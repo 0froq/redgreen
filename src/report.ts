@@ -114,10 +114,20 @@ export function parseJunit(xml: string, cwd: string): TestCaseResult[] {
   if (!/<testsuite\b|<testcase\b/.test(xml)) {
     throw new ReportError('JUnit report has no <testsuite> or <testcase> elements')
   }
+  const openSuites = (xml.match(/<testsuite\b/g) ?? []).length
+  const closeSuites = (xml.match(/<\/testsuite\s*>/g) ?? []).length
+  if (openSuites !== closeSuites) {
+    throw new ReportError(
+      `JUnit report is malformed or truncated: ${openSuites} <testsuite> open, ${closeSuites} closed`,
+    )
+  }
+  const testcaseOpens = (xml.match(/<testcase\b/g) ?? []).length
   const cases: TestCaseResult[] = []
+  let parsedCount = 0
   const testcaseRe = /<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g
   let match: RegExpExecArray | null
   while ((match = testcaseRe.exec(xml))) {
+    parsedCount++
     const attrs = parseAttributes(match[1] ?? '')
     const body = match[2]
     const name = attrs.name?.trim() || '(unnamed)'
@@ -133,7 +143,8 @@ export function parseJunit(xml: string, cwd: string): TestCaseResult[] {
     let message: string | undefined
     if (failure !== undefined || (body && /<failure\b/.test(body))) {
       status = 'failed'
-      failureKind = 'assertion'
+      const kind = classifyFailure(failure)
+      failureKind = kind === 'assertion' ? 'assertion' : kind === 'error' ? 'error' : 'unknown'
       message = failure
     } else if (error !== undefined || (body && /<error\b/.test(body))) {
       status = 'failed'
@@ -154,6 +165,11 @@ export function parseJunit(xml: string, cwd: string): TestCaseResult[] {
     if (message) result.failure = message
     cases.push(result)
   }
+  if (parsedCount !== testcaseOpens) {
+    throw new ReportError(
+      `JUnit report is malformed or truncated: parsed ${parsedCount} of ${testcaseOpens} <testcase> elements`,
+    )
+  }
   return cases
 }
 
@@ -167,6 +183,7 @@ interface JsonAssertion {
 
 interface JsonResultFile {
   name?: string
+  status?: string
   assertionResults?: JsonAssertion[]
   message?: string
 }
@@ -191,6 +208,7 @@ function parseJsonReport(raw: string, cwd: string, label: string): TestCaseResul
   for (const resultFile of parsed.testResults) {
     const file = resultFile.name ? normalizeFile(resultFile.name, cwd) : 'unknown'
     const assertions = Array.isArray(resultFile.assertionResults) ? resultFile.assertionResults : []
+    let anyAssertionFailed = false
     for (const assertion of assertions) {
       const name =
         assertion.fullName?.trim() ||
@@ -206,10 +224,25 @@ function parseJsonReport(raw: string, cwd: string, label: string): TestCaseResul
         status,
       }
       if (status === 'failed') {
+        anyAssertionFailed = true
         entry.failureKind = classifyFailure(message)
         if (message) entry.failure = message
       }
       cases.push(entry)
+    }
+    const fileMessage = typeof resultFile.message === 'string' ? resultFile.message.trim() : ''
+    const fileFailed = statusFromString(resultFile.status) === 'failed'
+    if (!anyAssertionFailed && (fileFailed || (assertions.length === 0 && fileMessage !== ''))) {
+      const suiteCase: TestCaseResult = {
+        id: makeTestId(file, '(suite error)'),
+        suite: file,
+        file,
+        name: '(suite error)',
+        status: 'failed',
+        failureKind: classifyFailure(fileMessage) === 'assertion' ? 'assertion' : 'error',
+      }
+      if (fileMessage) suiteCase.failure = fileMessage
+      cases.push(suiteCase)
     }
   }
   return cases

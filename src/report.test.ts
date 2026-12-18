@@ -41,6 +41,9 @@ describe('parseJunit', () => {
     <testcase classname="src/foo.test.ts" name="cdata one">
       <failure><![CDATA[AssertionError: nope <xml> & stuff]]></failure>
     </testcase>
+    <testcase classname="src/foo.test.ts" name="syntax fail">
+      <failure message="SyntaxError">SyntaxError: Unexpected token</failure>
+    </testcase>
     <testcase classname="src/foo.test.ts" name="self closing" />
   </testsuite>
 </testsuites>`
@@ -69,12 +72,26 @@ describe('parseJunit', () => {
     expect(byName['skipped one']).toMatchObject({ status: 'skipped' })
     expect(byName['cdata one']).toMatchObject({ status: 'failed', failureKind: 'assertion' })
     expect(byName['cdata one']?.failure).toBe('AssertionError: nope <xml> & stuff')
+    expect(byName['syntax fail']).toMatchObject({ status: 'failed', failureKind: 'error' })
     expect(byName['self closing']).toMatchObject({ status: 'passed' })
   })
 
   it('throws ReportError for non-JUnit text', async () => {
     await expect(parseReport('not xml', { format: 'junit', cwd: '/repo' })).rejects.toBeInstanceOf(
       ReportError,
+    )
+  })
+
+  it('rejects truncated or unclosed JUnit reports instead of dropping cases', async () => {
+    const truncated =
+      '<testsuite><testcase classname="a" name="ok"/><testcase classname="a" name="broken"><failure message="x">AssertionError: x</failure>'
+    await expect(parseReport(truncated, { format: 'junit', cwd: '/repo' })).rejects.toThrow(
+      /malformed|truncated|incomplete/,
+    )
+    const unclosedSuite =
+      '<testsuite><testcase classname="a" name="ok"/><testcase classname="a" name="ok2"/>'
+    await expect(parseReport(unclosedSuite, { format: 'junit', cwd: '/repo' })).rejects.toThrow(
+      /malformed|truncated|incomplete/,
     )
   })
 })
@@ -151,6 +168,31 @@ describe('JSON reports', () => {
         status: 'failed',
         failureKind: 'unknown',
         failure: 'Error: expected(true).toBe(false)',
+      },
+    ])
+  })
+
+  it('records a suite-level failure when a file fails to collect', async () => {
+    const json = JSON.stringify({
+      testResults: [
+        {
+          name: '/repo/src/broken.test.ts',
+          status: 'failed',
+          message: 'SyntaxError: Unexpected token',
+          assertionResults: [],
+        },
+      ],
+    })
+    const report = await parseReport(json, { format: 'vitest-json', cwd: '/repo' })
+    expect(report.cases).toEqual([
+      {
+        id: 'src/broken.test.ts::(suite error)',
+        suite: 'src/broken.test.ts',
+        file: 'src/broken.test.ts',
+        name: '(suite error)',
+        status: 'failed',
+        failureKind: 'error',
+        failure: 'SyntaxError: Unexpected token',
       },
     ])
   })
