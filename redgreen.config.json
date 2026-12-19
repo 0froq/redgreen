@@ -1,0 +1,9 @@
+{
+  "runner": "vitest",
+  "command": "pnpm exec vitest run --reporter=junit --outputFile={report} {targets}",
+  "report": {
+    "format": "junit",
+    "path": "redgreen/report.xml"
+  },
+  "setup": "pnpm install --frozen-lockfile"
+}
