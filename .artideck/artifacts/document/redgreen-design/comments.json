@@ -1,0 +1,105 @@
+{
+  "version": 1,
+  "threads": [
+    {
+      "id": "xzD2JMXgLkbXE30v7OyhC",
+      "anchor": {
+        "blockId": "N1U914-S",
+        "quote": "agent 只负责需要人判断的两件事：写回归测试和写修复。"
+      },
+      "status": "open",
+      "statusAt": "2026-12-19T08:14:34.432Z",
+      "statusBy": "human",
+      "messages": [
+        {
+          "id": "rVX_wwAFst",
+          "author": "human",
+          "name": "0froq",
+          "avatar": "/api/avatar/user/wgrdy23vnNkeg_UdZOcZ",
+          "text": "其实是这两部分大概率是 agent 写的，无论如何，由代码工具生成的是你上面说那些繁琐的固定工作流流程，而具体的测试和修复的实现是由人类或 agent 完成的",
+          "at": "2026-12-19T08:14:34.432Z"
+        }
+      ]
+    },
+    {
+      "id": "iqsFRu962yEpCs5lr6rqU",
+      "anchor": {
+        "blockId": "LVOKP-Px",
+        "quote": "真实 PR 上"
+      },
+      "status": "open",
+      "statusAt": "2026-12-19T08:14:34.432Z",
+      "statusBy": "human",
+      "messages": [
+        {
+          "id": "4_oIMyxG58",
+          "author": "human",
+          "name": "0froq",
+          "avatar": "/api/avatar/user/wgrdy23vnNkeg_UdZOcZ",
+          "text": "也不一定是 PR 上，可能是往分支上，即这个 redgreen 的流程本身构成一个 PR。",
+          "at": "2026-12-19T08:14:34.432Z"
+        }
+      ]
+    },
+    {
+      "id": "arIVRwKEaOgMooKI-mjGk",
+      "anchor": {
+        "blockId": "BfUgAqa5",
+        "quote": "agent 没有编写评论或 PR 描述的接口"
+      },
+      "status": "open",
+      "statusAt": "2026-12-19T08:14:34.432Z",
+      "statusBy": "human",
+      "messages": [
+        {
+          "id": "WdXy2SVASa",
+          "author": "human",
+          "name": "0froq",
+          "avatar": "/api/avatar/user/wgrdy23vnNkeg_UdZOcZ",
+          "text": "合理",
+          "at": "2026-12-19T08:14:34.432Z"
+        }
+      ]
+    },
+    {
+      "id": "0mdI_tIcURKaUCnOwQdT-",
+      "anchor": {
+        "blockId": "OWB3dtt4",
+        "quote": "有写权限直接推到贡献者分支；没有写权限推到自己 fork 的分支并向贡献者分支开 PR。"
+      },
+      "status": "open",
+      "statusAt": "2026-12-19T08:14:34.432Z",
+      "statusBy": "human",
+      "messages": [
+        {
+          "id": "kKU3BNPEM9",
+          "author": "human",
+          "name": "0froq",
+          "avatar": "/api/avatar/user/wgrdy23vnNkeg_UdZOcZ",
+          "text": "这个地方可能需要斟酌，确实直接修改贡献者分支不一定是好的方案。我们也可以都在自己 fork 上往贡献者分支上提 PR，然后在原 PR 里提及「我往你那边提了个 redgreen PR，你如果认同就可以合并」，这样贡献者合并 redgreen PR 之后原 PR 也直接更新了，也是很自然的流程。",
+          "at": "2026-12-19T08:14:34.432Z"
+        }
+      ]
+    },
+    {
+      "id": "tdQKzOfZc5yEEPxHaACHn",
+      "anchor": {
+        "blockId": "rshIHc9x",
+        "quote": "配套技能放进 skills-pack"
+      },
+      "status": "open",
+      "statusAt": "2026-12-19T08:14:34.432Z",
+      "statusBy": "human",
+      "messages": [
+        {
+          "id": "pEGimWw0OT",
+          "author": "human",
+          "name": "0froq",
+          "avatar": "/api/avatar/user/wgrdy23vnNkeg_UdZOcZ",
+          "text": "这个倒是无所谓。主要是这个项目的 repo 里面的 skills 里面应该包含指导 agent 的 skills，这样使用这个工具的人就可以安装到这个 skills 来指导他们的 agent 像这样工作。",
+          "at": "2026-12-19T08:14:34.432Z"
+        }
+      ]
+    }
+  ]
+}
