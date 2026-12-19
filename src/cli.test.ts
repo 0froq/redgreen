@@ -170,3 +170,7 @@ describe('CLI lifecycle', () => {
     expect((await readRecord(common, pr))?.status).toBe('reverted')
   })
 })
+
+it('parses minute duration suffixes', () => {
+  expect(parseCliArgs(['watch', '--timeout', '2m']).timeoutMs).toBe(120_000)
+})
