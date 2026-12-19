@@ -61,6 +61,10 @@ describe('parseCliArgs', () => {
       intervalMs: 5,
       timeoutMs: 20,
     })
+    expect(parseCliArgs(['watch', '--interval', '500ms', '--timeout=2s'])).toMatchObject({
+      intervalMs: 500,
+      timeoutMs: 2000,
+    })
     expect(parseCliArgs(['init', '--force'])).toMatchObject({ force: true })
   })
 
