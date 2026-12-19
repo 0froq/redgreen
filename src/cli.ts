@@ -102,7 +102,8 @@ function parseDuration(value: string, name: string): number {
     )
   }
   const unit = match[2] ?? 'ms'
-  const factor = unit === 'ms' ? 1 : 1000
+  // const factor = unit === 'ms' ? 1 : 1000
+  const factor = unit === 'ms' ? 1 : unit === 's' ? 1000 : 60_000
   return amount * factor
 }
 
