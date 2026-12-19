@@ -20,8 +20,9 @@ Commands:
   verify                            Verify the two manual commits and open a dry-run preview
   publish                           Push the two commits to your fork and open a redgreen PR
   status                            Show SHAs, target head, CI status, and comment
-  watch [--interval ms] [--timeout ms]
+  watch [--interval 10s] [--timeout 30m]
                                    Wait for CI on the fix commit and update the comment
+                                   Durations accept ms, s, or m suffixes (default ms)
   revert                            Close the redgreen PR and clean up the worktree
 
 Options:
@@ -93,11 +94,16 @@ export function parseCliArgs(argv: string[]): ParsedArgs {
 }
 
 function parseDuration(value: string, name: string): number {
-  const number = Number(value)
-  if (!Number.isFinite(number) || number < 0) {
-    throw new RedgreenError(`${name} must be a non-negative number of milliseconds`)
+  const match = /^(\d+(?:\.\d+)?)(ms|s|m)?$/.exec(value.trim())
+  const amount = match ? Number(match[1]) : Number.NaN
+  if (!match || !Number.isFinite(amount)) {
+    throw new RedgreenError(
+      `${name} must be a non-negative number of milliseconds (use ms, s, or m suffix)`,
+    )
   }
-  return number
+  const unit = match[2] ?? 'ms'
+  const factor = unit === 'ms' ? 1 : 1000
+  return amount * factor
 }
 
 export async function runCli(argv: string[], runtime: Runtime = createRuntime()): Promise<number> {
