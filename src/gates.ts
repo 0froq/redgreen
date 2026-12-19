@@ -1,16 +1,4 @@
-import type { GateResult, TargetSpec, TestCaseResult } from './types.ts'
-
-export interface RedGateOutcome extends GateResult {
-  targets: TestCaseResult[]
-  targetIds: string[]
-}
-
-export interface GreenGateOutcome extends GateResult {
-  targets: TestCaseResult[]
-  resolved: string[]
-  newFailures: string[]
-  stillFailing: string[]
-}
+import type { GateResult, TestCaseResult } from './types.ts'
 
 function normalizeTargetFile(file: string): string {
   return file.replace(/\\/g, '/').replace(/^\.\//, '')
@@ -43,64 +31,52 @@ export function setDifference(left: string[], right: string[]): string[] {
   return [...new Set(left)].filter(item => !rightSet.has(item)).sort(compareStrings)
 }
 
-function dedupeById(cases: TestCaseResult[]): TestCaseResult[] {
-  const seen = new Set<string>()
-  const result: TestCaseResult[] = []
-  for (const testCase of cases) {
-    if (seen.has(testCase.id)) continue
-    seen.add(testCase.id)
-    result.push(testCase)
-  }
-  return result
+export interface VerificationInput {
+  testCases: TestCaseResult[]
+  fixCases: TestCaseResult[]
+  baselineCases?: TestCaseResult[]
+  changedFiles: string[]
 }
 
-export function selectTargets(
-  cases: TestCaseResult[],
-  spec: TargetSpec,
-): {
+export interface VerificationOutcome extends GateResult {
+  targetIds: string[]
   targets: TestCaseResult[]
-  missingIds: string[]
-  missingFiles: string[]
-} {
-  const selected: TestCaseResult[] = []
-  const missingIds: string[] = []
-  const missingFiles: string[] = []
-
-  for (const id of spec.ids ?? []) {
-    const found = cases.find(c => c.id === id)
-    if (found) selected.push(found)
-    else missingIds.push(id)
-  }
-  for (const file of spec.files ?? []) {
-    const matched = cases.filter(c => matchesFile(c, file))
-    if (matched.length === 0) missingFiles.push(file)
-    selected.push(...matched)
-  }
-  return { targets: dedupeById(selected), missingIds, missingFiles }
+  targetFixCases: TestCaseResult[]
+  baselineFailing: string[]
+  resolved: string[]
+  newFailures: string[]
+  stillFailing: string[]
 }
 
-export function evaluateRed(cases: TestCaseResult[], spec: TargetSpec): RedGateOutcome {
+export function evaluateVerification(input: VerificationInput): VerificationOutcome {
   const reasons: string[] = []
   const warnings: string[] = []
-  const ids = spec.ids ?? []
-  const files = spec.files ?? []
-  if (ids.length === 0 && files.length === 0) {
-    reasons.push('no target tests selected: pass --file <path> and/or --id <test-id>')
+  const baselineFailing = input.baselineCases ? failureSet(input.baselineCases) : []
+  const testFailing = failureSet(input.testCases)
+  const fixFailing = failureSet(input.fixCases)
+  const comparisonSet = input.baselineCases ? baselineFailing : testFailing
+
+  if (input.changedFiles.length === 0) {
+    reasons.push('test commit changed no files')
+  }
+  if (input.changedFiles.length > 0 && input.testCases.length === 0) {
+    reasons.push('test commit report has no test cases (collection error?)')
   }
 
-  const { targets, missingIds, missingFiles } = selectTargets(cases, spec)
-  for (const id of missingIds) reasons.push(`target test not found in report: ${id}`)
-  for (const file of missingFiles) {
+  const changedTestCases = input.testCases.filter(c =>
+    input.changedFiles.some(file => matchesFile(c, file)),
+  )
+  const targets = changedTestCases.filter(
+    c => c.status === 'failed' && !baselineFailing.includes(c.id),
+  )
+  if (targets.length === 0 && input.changedFiles.length > 0) {
     reasons.push(
-      `no reported test cases matched target file: ${file} (not collected or wrong path?)`,
+      'no failing target test found in files changed by the test commit' +
+        (input.baselineCases ? ' (baseline failures are excluded)' : ''),
     )
   }
 
   for (const target of targets) {
-    if (target.status !== 'failed') {
-      reasons.push(`target test did not fail: ${target.id} (status: ${target.status})`)
-      continue
-    }
     if (target.failureKind === 'error') {
       reasons.push(
         `target test failed with a runtime or collection error, not an assertion: ${target.id}`,
@@ -112,57 +88,36 @@ export function evaluateRed(cases: TestCaseResult[], spec: TargetSpec): RedGateO
     }
   }
 
-  const failing = failureSet(cases)
-  return {
-    ok: reasons.length === 0,
-    reasons,
-    warnings,
-    failing,
-    targets,
-    targetIds: targets.map(t => t.id),
-  }
-}
-
-export interface RedEvidence {
-  targetIds: string[]
-  failing: string[]
-}
-
-export function evaluateGreen(cases: TestCaseResult[], red: RedEvidence): GreenGateOutcome {
-  const reasons: string[] = []
-  const warnings: string[] = []
-  const failingNow = failureSet(cases)
-  const resolved = setDifference(red.failing, failingNow)
-  const newFailures = setDifference(failingNow, red.failing)
-
-  if (red.targetIds.length === 0) {
-    reasons.push('red evidence has no target test IDs')
-  }
-
-  const targets: TestCaseResult[] = []
-  for (const id of red.targetIds) {
-    const found = cases.find(c => c.id === id)
+  const targetIds = targets.map(t => t.id)
+  const targetFixCases: TestCaseResult[] = []
+  for (const id of targetIds) {
+    const found = input.fixCases.find(c => c.id === id)
     if (!found) {
-      reasons.push(`target test missing from green report: ${id} (collection error?)`)
+      reasons.push(`target test missing from fix report: ${id} (collection error?)`)
       continue
     }
-    targets.push(found)
+    targetFixCases.push(found)
     if (found.status !== 'passed') {
-      reasons.push(`target test did not pass: ${id} (status: ${found.status})`)
+      reasons.push(`target test did not pass on the fix commit: ${id} (status: ${found.status})`)
     }
   }
+
+  const newFailures = setDifference(fixFailing, comparisonSet)
   if (newFailures.length > 0) {
-    reasons.push(`new failures appeared after the fix: ${newFailures.join(', ')}`)
+    reasons.push(`new failures appeared on the fix commit: ${newFailures.join(', ')}`)
   }
 
   return {
     ok: reasons.length === 0,
     reasons,
     warnings,
-    failing: failingNow,
+    failing: fixFailing,
+    targetIds,
     targets,
-    resolved,
+    targetFixCases,
+    baselineFailing,
+    resolved: targetIds,
     newFailures,
-    stillFailing: failingNow,
+    stillFailing: fixFailing,
   }
 }

@@ -43,20 +43,16 @@ describe('parseCliArgs', () => {
     expect(parseCliArgs(['--version'])).toMatchObject({ command: 'version' })
 
     const parsed = parseCliArgs([
-      'prove',
-      '--file',
-      'src/a.test.ts',
-      '--id=src/b.test.ts::x',
-      '--message',
-      'test: add case',
+      'verify',
+      '--no-baseline',
+      '--no-preview',
       '--pr',
       'https://github.com/up/redgreen/pull/7',
     ])
     expect(parsed).toMatchObject({
-      command: 'prove',
-      files: ['src/a.test.ts'],
-      ids: ['src/b.test.ts::x'],
-      message: 'test: add case',
+      command: 'verify',
+      baseline: false,
+      preview: false,
       pr: 'https://github.com/up/redgreen/pull/7',
     })
 
@@ -69,7 +65,7 @@ describe('parseCliArgs', () => {
   })
 
   it('rejects missing values, bad durations, and unknown options', () => {
-    expect(() => parseCliArgs(['prove', '--file'])).toThrow(/missing value for --file/)
+    expect(() => parseCliArgs(['verify', '--pr'])).toThrow(/missing value for --pr/)
     expect(() => parseCliArgs(['watch', '--timeout', 'soon'])).toThrow(/non-negative number/)
     expect(() => parseCliArgs(['status', '--nope'])).toThrow(/unknown option: --nope/)
   })
@@ -92,7 +88,7 @@ describe('runCli', () => {
     err.length = 0
 
     expect(await runCli(['start'], runtime)).toBe(2)
-    expect(err.join('\n')).toContain('usage: redgreen start <pr-url>')
+    expect(err.join('\n')).toContain('usage: redgreen start <target>')
 
     const dir = await tempDir()
     const local = capture(undefined, dir)
@@ -121,7 +117,7 @@ describe('runCli', () => {
 })
 
 describe('CLI lifecycle', () => {
-  it('drives start, prove, gate failure, fix, publish, status, and revert through CLI dispatch', async () => {
+  it('drives start, manual commits, verify, publish, status, and revert through CLI dispatch', async () => {
     const item = await createFixture()
     fixtures.push(item)
     await updateFixtureState(item, { pushPermission: true })
@@ -135,15 +131,20 @@ describe('CLI lifecycle', () => {
     expect(out.join('\n')).toContain(`worktree: ${worktree}`)
 
     await writeFile(join(worktree, 'src/regression.test.ts'), '// regression test\n')
-    expect(await runCli(['prove', '--file', 'src/regression.test.ts'], runtime)).toBe(0)
-
+    gitSync(worktree, ['add', '-A'])
+    gitSync(worktree, ['commit', '-qm', 'test: add regression test'])
     await writeFile(join(worktree, 'src/app.txt'), 'breaks-other\n')
+    gitSync(worktree, ['add', '-A'])
+    gitSync(worktree, ['commit', '-qm', 'fix: lifecycle fix'])
+
     err.length = 0
-    expect(await runCli(['fix'], runtime)).toBe(1)
-    expect(err.join('\n')).toContain('gate: new failures appeared after the fix')
+    expect(await runCli(['verify', '--no-preview'], runtime)).toBe(1)
+    expect(err.join('\n')).toContain('gate: new failures appeared on the fix commit')
 
     await writeFile(join(worktree, 'src/app.txt'), 'fixed\n')
-    expect(await runCli(['fix', '-m', 'fix: lifecycle fix'], runtime)).toBe(0)
+    gitSync(worktree, ['add', '-A'])
+    gitSync(worktree, ['commit', '--amend', '--no-edit', '-q'])
+    expect(await runCli(['verify', '--no-preview'], runtime)).toBe(0)
     expect(gitSync(worktree, ['log', '-1', '--format=%s'])).toBe('fix: lifecycle fix')
 
     out.length = 0

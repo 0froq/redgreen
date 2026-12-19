@@ -3,12 +3,11 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { runFix } from './commands/fix.ts'
-import { runProve } from './commands/prove.ts'
 import { runPublish } from './commands/publish.ts'
 import { runRevert } from './commands/revert.ts'
 import { runStart } from './commands/start.ts'
 import { runStatus } from './commands/status.ts'
+import { runVerify } from './commands/verify.ts'
 import { runWatch } from './commands/watch.ts'
 import { fetchCi } from './github.ts'
 import { createRuntime } from './runtime.ts'
@@ -60,11 +59,14 @@ async function driveToGreen(item: Fixture) {
   const common = join(item.repo, '.git')
   const record = (await readRecord(common, pr))!
   await writeFile(join(record.worktree, 'src/regression.test.ts'), '// regression test\n')
-  expect(await runProve(runtime, { files: ['src/regression.test.ts'] })).toBe(0)
+  gitSync(record.worktree, ['add', '-A'])
+  gitSync(record.worktree, ['commit', '-qm', 'test: add regression test'])
   await writeFile(join(record.worktree, 'src/app.txt'), 'fixed\n')
-  expect(await runFix(runtime)).toBe(0)
+  gitSync(record.worktree, ['add', '-A'])
+  gitSync(record.worktree, ['commit', '-qm', 'fix: resolve regression'])
+  expect(await runVerify(runtime, { preview: false })).toBe(0)
   const green = (await readRecord(common, pr))!
-  expect(green.status).toBe('green')
+  expect(green.status).toBe('verified')
   return { runtime, out, err, common, green, worktree: green.worktree }
 }
 
@@ -80,7 +82,7 @@ describe('publish preconditions', () => {
     await updateFixtureState(item, { prHeadOverride: 'e'.repeat(40) })
     await expect(runPublish(runtime)).rejects.toThrow(/PR head moved from/)
     const record = (await readRecord(common, pr))!
-    expect(record.status).toBe('green')
+    expect(record.status).toBe('verified')
   })
 })
 
@@ -294,9 +296,12 @@ describe('branch target flow', () => {
     expect(gitSync(started.worktree, ['rev-parse', 'HEAD'])).toBe(item.startSha)
 
     await writeFile(join(started.worktree, 'src/regression.test.ts'), '// regression test\n')
-    expect(await runProve(runtime, { files: ['src/regression.test.ts'] })).toBe(0)
+    gitSync(started.worktree, ['add', '-A'])
+    gitSync(started.worktree, ['commit', '-qm', 'test: add regression test'])
     await writeFile(join(started.worktree, 'src/app.txt'), 'fixed\n')
-    expect(await runFix(runtime)).toBe(0)
+    gitSync(started.worktree, ['add', '-A'])
+    gitSync(started.worktree, ['commit', '-qm', 'fix: resolve regression'])
+    expect(await runVerify(runtime, { preview: false })).toBe(0)
 
     out.length = 0
     expect(await runPublish(runtime)).toBe(0)

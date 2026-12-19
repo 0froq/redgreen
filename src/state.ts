@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { RedgreenError } from './errors.ts'
 import type { TestCaseResult } from './types.ts'
 
-export type SessionStatus = 'started' | 'red' | 'green' | 'published' | 'reverted'
+export type SessionStatus = 'started' | 'verified' | 'published' | 'reverted'
 export type PublishMode = 'branch' | 'fork'
 export type CiStatus = 'pending' | 'success' | 'failure' | 'none'
 
@@ -98,8 +98,10 @@ export interface SessionRecord {
   test: {
     command?: string
     targetSpec: TargetSpecRecord
+    baseline?: { failing: string[]; report?: string; log?: string }
     red?: RedRecord
     green?: GreenRecord
+    verifiedAt?: string
   }
   publish?: PublishRecord
   comment?: CommentRecord
@@ -109,15 +111,14 @@ export interface SessionRecord {
 }
 
 const TRANSITIONS: Record<SessionStatus, SessionStatus[]> = {
-  started: ['red'],
-  red: ['green'],
-  green: ['published'],
+  started: ['verified'],
+  verified: ['published'],
   published: ['reverted'],
   reverted: [],
 }
 
 export function storeDir(commonDir: string): string {
-  return join(commonDir, 'redgreen')
+  return join(commonDir, '.redgreen')
 }
 
 export function branchSlug(branch: string): string {

@@ -21,7 +21,7 @@ export interface PublishOptions {
 export async function runPublish(runtime: Runtime, options: PublishOptions = {}): Promise<number> {
   const ctx = await repoContext(runtime)
   const record = await resolveSession(runtime, ctx, options.pr)
-  assertStatus(record, 'green', 'publish')
+  assertStatus(record, 'verified', 'publish')
   const red = record.test.red
   const green = record.test.green
   if (!red || !green) throw new RedgreenError('publish requires both red and green records')

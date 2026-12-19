@@ -57,20 +57,20 @@ function makeRecord(status: SessionStatus = 'started', id: PrIdentity = pr): Ses
     branch: `redgreen/pr-${id.number}`,
     worktree: worktreePath('/common', id),
     status,
-    test: { targetSpec: { ids: ['src/a.test.ts::new'], files: [] } },
+    test: { targetSpec: { ids: [], files: [] } },
     createdAt: new Date(0).toISOString(),
     updatedAt: new Date(0).toISOString(),
   }
 }
 
 describe('state paths', () => {
-  it('places sessions, logs, and worktrees under the git common dir', () => {
-    expect(sessionDir('/common', pr)).toBe('/common/redgreen/sessions/up/redgreen/7')
-    expect(recordPath('/common', pr)).toBe('/common/redgreen/sessions/up/redgreen/7/record.json')
+  it('places sessions, logs, and worktrees under the git common dir .redgreen folder', () => {
+    expect(sessionDir('/common', pr)).toBe('/common/.redgreen/sessions/up/redgreen/7')
+    expect(recordPath('/common', pr)).toBe('/common/.redgreen/sessions/up/redgreen/7/record.json')
     expect(logPath('/common', pr, 'red.log')).toBe(
-      '/common/redgreen/sessions/up/redgreen/7/logs/red.log',
+      '/common/.redgreen/sessions/up/redgreen/7/logs/red.log',
     )
-    expect(worktreePath('/common', pr)).toBe('/common/redgreen/worktrees/up-redgreen-7')
+    expect(worktreePath('/common', pr)).toBe('/common/.redgreen/worktrees/up-redgreen-7')
   })
 
   it('keys branch-target sessions by a branch slug', () => {
@@ -82,10 +82,10 @@ describe('state paths', () => {
       branch: 'target/branch',
     }
     expect(sessionDir('/common', branchTarget)).toBe(
-      '/common/redgreen/sessions/up/redgreen/branch-target-branch',
+      '/common/.redgreen/sessions/up/redgreen/branch-target-branch',
     )
     expect(worktreePath('/common', branchTarget)).toBe(
-      '/common/redgreen/worktrees/up-redgreen-branch-target-branch',
+      '/common/.redgreen/worktrees/up-redgreen-branch-target-branch',
     )
   })
 })
@@ -103,7 +103,7 @@ describe('records', () => {
     expect(record.updatedAt).not.toBe(new Date(0).toISOString())
 
     const other = { ...pr, number: 8, url: 'https://github.com/up/redgreen/pull/8' }
-    await writeRecord(common, makeRecord('red', other))
+    await writeRecord(common, makeRecord('verified', other))
 
     const loaded = await readRecord(common, pr)
     expect(loaded?.pr.number).toBe(7)
@@ -122,13 +122,13 @@ describe('records', () => {
 
   it('keeps CI state separate from red/green evidence', async () => {
     const common = await tempDir()
-    const record = makeRecord('green')
+    const record = makeRecord('verified')
     record.test.red = {
       sha: 'c'.repeat(40),
       targetIds: ['src/a.test.ts::new'],
       failing: ['src/a.test.ts::new'],
       targets: [],
-      log: '/logs/red.log',
+      log: '/logs/test.log',
     }
     record.test.green = {
       sha: 'd'.repeat(40),
@@ -138,7 +138,7 @@ describe('records', () => {
       resolved: ['src/a.test.ts::new'],
       newFailures: [],
       stillFailing: [],
-      log: '/logs/green.log',
+      log: '/logs/fix.log',
     }
     record.ci = { status: 'success', url: 'https://checks', checkedAt: 'now' }
     await writeRecord(common, record)
@@ -152,8 +152,7 @@ describe('records', () => {
 describe('state transitions', () => {
   it('allows only the defined progression', () => {
     const record = makeRecord()
-    transition(record, 'red')
-    transition(record, 'green')
+    transition(record, 'verified')
     transition(record, 'published')
     transition(record, 'reverted')
     expect(record.status).toBe('reverted')
@@ -162,19 +161,20 @@ describe('state transitions', () => {
 
   it('rejects skipped and backward transitions', () => {
     const record = makeRecord()
-    expect(() => transition(record, 'green')).toThrow(
-      /invalid session state transition: started -> green/,
+    expect(() => transition(record, 'published')).toThrow(
+      /invalid session state transition: started -> published/,
     )
-    expect(() => transition(record, 'published')).toThrow(/invalid session state transition/)
-    transition(record, 'red')
+    expect(() => transition(record, 'reverted')).toThrow(/invalid session state transition/)
+    transition(record, 'verified')
     expect(() => transition(record, 'started')).toThrow(/invalid session state transition/)
+    expect(() => transition(record, 'verified')).toThrow(/invalid session state transition/)
   })
 
   it('asserts required status with an actionable message', () => {
-    const record = makeRecord('red')
-    expect(() => assertStatus(record, 'green', 'publish')).toThrow(
-      /publish requires session status green/,
+    const record = makeRecord('verified')
+    expect(() => assertStatus(record, 'started', 'verify')).toThrow(
+      /verify requires session status started, current status is verified/,
     )
-    expect(() => assertStatus(record, ['red', 'started'], 'prove')).not.toThrow()
+    expect(() => assertStatus(record, ['started', 'verified'], 'verify')).not.toThrow()
   })
 })

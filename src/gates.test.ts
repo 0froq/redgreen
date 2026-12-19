@@ -1,19 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
-import {
-  evaluateGreen,
-  evaluateRed,
-  failureSet,
-  matchesFile,
-  selectTargets,
-  setDifference,
-} from './gates.ts'
+import { evaluateVerification, failureSet, matchesFile, setDifference } from './gates.ts'
 import type { TestCaseResult } from './types.ts'
 
 function testCase(
   id: string,
   status: TestCaseResult['status'],
   failureKind?: TestCaseResult['failureKind'],
+  failure?: string,
 ): TestCaseResult {
   const [suite, ...rest] = id.split('::')
   return {
@@ -23,11 +17,12 @@ function testCase(
     name: rest.join('::'),
     status,
     ...(failureKind ? { failureKind } : {}),
+    ...(failure ? { failure } : {}),
   }
 }
 
 describe('matchesFile', () => {
-  it('matches JSON suites, dot-form JUnit classnames, and pytest modules', () => {
+  it('matches JSON suites and dot-form JUnit classnames', () => {
     const vitest = testCase('src/foo.test.ts::adds', 'failed', 'assertion')
     expect(matchesFile(vitest, 'src/foo.test.ts')).toBe(true)
     expect(matchesFile(vitest, './src/foo.test.ts')).toBe(true)
@@ -39,142 +34,169 @@ describe('matchesFile', () => {
   })
 })
 
-describe('selectTargets', () => {
-  it('selects by id and file without duplicates and reports missing targets', () => {
-    const a = testCase('src/a.test.ts::one', 'failed', 'assertion')
-    const b = testCase('src/a.test.ts::two', 'passed')
-    const result = selectTargets([a, b], {
-      ids: ['src/a.test.ts::one', 'nope'],
-      files: ['src/a.test.ts', 'src/b.test.ts'],
-    })
-    expect(result.targets.map(t => t.id)).toEqual(['src/a.test.ts::one', 'src/a.test.ts::two'])
-    expect(result.missingIds).toEqual(['nope'])
-    expect(result.missingFiles).toEqual(['src/b.test.ts'])
-  })
-})
+describe('evaluateVerification', () => {
+  const baseline = [
+    testCase('src/legacy.test.ts::known broken', 'failed', 'assertion'),
+    testCase('src/old.test.ts::passes', 'passed'),
+  ]
 
-describe('evaluateRed', () => {
-  it('passes when every target fails with an assertion', () => {
-    const cases = [
-      testCase('src/a.test.ts::new', 'failed', 'assertion'),
-      testCase('src/other.test.ts::old', 'failed', 'assertion'),
+  it('passes when changed test files fail at the test commit without new failures on fix', () => {
+    const testCases = [
+      testCase('src/legacy.test.ts::known broken', 'failed', 'assertion'),
+      testCase('src/a.test.ts::regression', 'failed', 'assertion', 'AssertionError: x'),
       testCase('src/a.test.ts::existing', 'passed'),
     ]
-    const outcome = evaluateRed(cases, { ids: ['src/a.test.ts::new'] })
-    expect(outcome.ok).toBe(true)
-    expect(outcome.reasons).toEqual([])
-    expect(outcome.failing).toEqual(['src/a.test.ts::new', 'src/other.test.ts::old'])
-    expect(outcome.targetIds).toEqual(['src/a.test.ts::new'])
-  })
-
-  it('rejects missing, passing, skipped, and error-kind targets', () => {
-    const cases = [
-      testCase('src/a.test.ts::pass', 'passed'),
-      testCase('src/a.test.ts::skip', 'skipped'),
-      testCase('src/a.test.ts::err', 'failed', 'error'),
-    ]
-    const outcome = evaluateRed(cases, {
-      ids: [
-        'src/a.test.ts::pass',
-        'src/a.test.ts::skip',
-        'src/a.test.ts::err',
-        'src/a.test.ts::missing',
-      ],
-    })
-    expect(outcome.ok).toBe(false)
-    expect(outcome.reasons.join('\n')).toContain(
-      'target test not found in report: src/a.test.ts::missing',
-    )
-    expect(outcome.reasons.join('\n')).toContain(
-      'did not fail: src/a.test.ts::pass (status: passed)',
-    )
-    expect(outcome.reasons.join('\n')).toContain(
-      'did not fail: src/a.test.ts::skip (status: skipped)',
-    )
-    expect(outcome.reasons.join('\n')).toContain('runtime or collection error')
-  })
-
-  it('warns on unknown failure kind but still passes', () => {
-    const outcome = evaluateRed([testCase('src/a.test.ts::x', 'failed', 'unknown')], {
-      files: ['src/a.test.ts'],
-    })
-    expect(outcome.ok).toBe(true)
-    expect(outcome.warnings).toHaveLength(1)
-    expect(outcome.warnings[0]).toContain('failure kind is unknown')
-  })
-
-  it('rejects file targets with no reported cases and empty target specs', () => {
-    expect(evaluateRed([], { files: ['src/a.test.ts'] }).reasons.join('\n')).toContain(
-      'no reported test cases matched target file',
-    )
-    expect(evaluateRed([], {}).reasons.join('\n')).toContain('no target tests selected')
-  })
-
-  it('requires every case in a file target to fail', () => {
-    const cases = [
-      testCase('src/a.test.ts::new', 'failed', 'assertion'),
+    const fixCases = [
+      testCase('src/legacy.test.ts::known broken', 'failed', 'assertion'),
+      testCase('src/a.test.ts::regression', 'passed'),
       testCase('src/a.test.ts::existing', 'passed'),
     ]
-    const outcome = evaluateRed(cases, { files: ['src/a.test.ts'] })
-    expect(outcome.ok).toBe(false)
-    expect(outcome.reasons.join('\n')).toContain('did not fail: src/a.test.ts::existing')
-  })
-})
-
-describe('evaluateGreen', () => {
-  const red = {
-    targetIds: ['src/a.test.ts::new'],
-    failing: ['src/a.test.ts::new', 'src/old.test.ts::pre'],
-  }
-
-  it('passes when the target passes and no new failures appear, keeping pre-existing failures', () => {
-    const cases = [
-      testCase('src/a.test.ts::new', 'passed'),
-      testCase('src/old.test.ts::pre', 'failed', 'assertion'),
-    ]
-    const outcome = evaluateGreen(cases, red)
+    const outcome = evaluateVerification({
+      testCases,
+      fixCases,
+      baselineCases: baseline,
+      changedFiles: ['src/a.test.ts'],
+    })
     expect(outcome.ok).toBe(true)
-    expect(outcome.targets.map(t => t.id)).toEqual(['src/a.test.ts::new'])
-    expect(outcome.resolved).toEqual(['src/a.test.ts::new'])
+    expect(outcome.targetIds).toEqual(['src/a.test.ts::regression'])
+    expect(outcome.baselineFailing).toEqual(['src/legacy.test.ts::known broken'])
+    expect(outcome.targetFixCases.map(c => c.status)).toEqual(['passed'])
     expect(outcome.newFailures).toEqual([])
-    expect(outcome.stillFailing).toEqual(['src/old.test.ts::pre'])
+    expect(outcome.stillFailing).toEqual(['src/legacy.test.ts::known broken'])
+    expect(outcome.resolved).toEqual(['src/a.test.ts::regression'])
   })
 
-  it('rejects a still-failing target, a new failure, and a missing target', () => {
-    const still = evaluateGreen(
-      [
-        testCase('src/a.test.ts::new', 'failed', 'assertion'),
-        testCase('src/old.test.ts::pre', 'failed', 'assertion'),
-      ],
-      red,
-    )
-    expect(still.ok).toBe(false)
-    expect(still.reasons.join('\n')).toContain('target test did not pass: src/a.test.ts::new')
+  it('only picks failing tests in files changed by the test commit', () => {
+    const testCases = [
+      testCase('src/unrelated.test.ts::already broken', 'failed', 'assertion'),
+      testCase('src/a.test.ts::regression', 'failed', 'assertion'),
+    ]
+    const fixCases = [
+      testCase('src/unrelated.test.ts::already broken', 'failed', 'assertion'),
+      testCase('src/a.test.ts::regression', 'passed'),
+    ]
+    const outcome = evaluateVerification({
+      testCases,
+      fixCases,
+      baselineCases: baseline,
+      changedFiles: ['src/a.test.ts'],
+    })
+    expect(outcome.targetIds).toEqual(['src/a.test.ts::regression'])
+  })
 
-    const added = evaluateGreen(
-      [
-        testCase('src/a.test.ts::new', 'passed'),
-        testCase('src/old.test.ts::pre', 'failed', 'assertion'),
+  it('excludes baseline failures in changed test files from targets', () => {
+    const testCases = [
+      testCase('src/a.test.ts::old failure', 'failed', 'assertion'),
+      testCase('src/a.test.ts::regression', 'failed', 'assertion'),
+    ]
+    const fixCases = [
+      testCase('src/a.test.ts::old failure', 'failed', 'assertion'),
+      testCase('src/a.test.ts::regression', 'passed'),
+    ]
+    const outcome = evaluateVerification({
+      testCases,
+      fixCases,
+      baselineCases: [testCase('src/a.test.ts::old failure', 'failed', 'assertion')],
+      changedFiles: ['src/a.test.ts'],
+    })
+    expect(outcome.ok).toBe(true)
+    expect(outcome.targetIds).toEqual(['src/a.test.ts::regression'])
+  })
+
+  it('rejects missing targets, runtime errors, and unknown kinds with warnings', () => {
+    expect(
+      evaluateVerification({
+        testCases: [testCase('src/a.test.ts::regression', 'passed')],
+        fixCases: [testCase('src/a.test.ts::regression', 'passed')],
+        baselineCases: baseline,
+        changedFiles: ['src/a.test.ts'],
+      }).reasons.join('\n'),
+    ).toContain('no failing target test found')
+
+    expect(
+      evaluateVerification({
+        testCases: [testCase('src/a.test.ts::regression', 'failed', 'error')],
+        fixCases: [testCase('src/a.test.ts::regression', 'passed')],
+        changedFiles: ['src/a.test.ts'],
+      }).reasons.join('\n'),
+    ).toContain('runtime or collection error')
+
+    const unknown = evaluateVerification({
+      testCases: [testCase('src/a.test.ts::regression', 'failed', 'unknown')],
+      fixCases: [testCase('src/a.test.ts::regression', 'passed')],
+      changedFiles: ['src/a.test.ts'],
+    })
+    expect(unknown.ok).toBe(true)
+    expect(unknown.warnings[0]).toContain('failure kind is unknown')
+  })
+
+  it('rejects a target still failing, missing, or new failures on the fix commit', () => {
+    const base = [testCase('src/legacy.test.ts::known broken', 'failed', 'assertion')]
+    const still = evaluateVerification({
+      testCases: [testCase('src/a.test.ts::regression', 'failed', 'assertion')],
+      fixCases: [testCase('src/a.test.ts::regression', 'failed', 'assertion')],
+      baselineCases: base,
+      changedFiles: ['src/a.test.ts'],
+    })
+    expect(still.ok).toBe(false)
+    expect(still.reasons.join('\n')).toContain('did not pass on the fix commit')
+
+    const missing = evaluateVerification({
+      testCases: [testCase('src/a.test.ts::regression', 'failed', 'assertion')],
+      fixCases: [],
+      baselineCases: base,
+      changedFiles: ['src/a.test.ts'],
+    })
+    expect(missing.ok).toBe(false)
+    expect(missing.reasons.join('\n')).toContain('missing from fix report')
+
+    const added = evaluateVerification({
+      testCases: [testCase('src/a.test.ts::regression', 'failed', 'assertion')],
+      fixCases: [
+        testCase('src/a.test.ts::regression', 'passed'),
         testCase('src/b.test.ts::fresh', 'failed', 'assertion'),
       ],
-      red,
-    )
+      baselineCases: base,
+      changedFiles: ['src/a.test.ts'],
+    })
     expect(added.ok).toBe(false)
     expect(added.newFailures).toEqual(['src/b.test.ts::fresh'])
-    expect(added.reasons.join('\n')).toContain('new failures appeared')
-
-    const missing = evaluateGreen([testCase('src/old.test.ts::pre', 'failed', 'assertion')], red)
-    expect(missing.ok).toBe(false)
-    expect(missing.reasons.join('\n')).toContain('missing from green report')
+    expect(added.reasons.join('\n')).toContain('new failures appeared on the fix commit')
   })
 
-  it('rejects a skipped target and empty red targets', () => {
+  it('compares against test failures when baseline is skipped', () => {
+    const outcome = evaluateVerification({
+      testCases: [
+        testCase('src/a.test.ts::regression', 'failed', 'assertion'),
+        testCase('src/old.test.ts::pre', 'failed', 'assertion'),
+      ],
+      fixCases: [
+        testCase('src/a.test.ts::regression', 'passed'),
+        testCase('src/old.test.ts::pre', 'failed', 'assertion'),
+      ],
+      changedFiles: ['src/a.test.ts'],
+    })
+    expect(outcome.ok).toBe(true)
+    expect(outcome.baselineFailing).toEqual([])
+    expect(outcome.targetIds).toEqual(['src/a.test.ts::regression'])
+    expect(outcome.newFailures).toEqual([])
+  })
+
+  it('rejects an empty test commit diff or an empty test report', () => {
     expect(
-      evaluateGreen([testCase('src/a.test.ts::new', 'skipped')], { ...red }).reasons.join('\n'),
-    ).toContain('status: skipped')
-    expect(evaluateGreen([], { targetIds: [], failing: [] }).reasons.join('\n')).toContain(
-      'no target test IDs',
-    )
+      evaluateVerification({
+        testCases: [],
+        fixCases: [],
+        changedFiles: [],
+      }).reasons.join('\n'),
+    ).toContain('changed no files')
+    expect(
+      evaluateVerification({
+        testCases: [],
+        fixCases: [],
+        changedFiles: ['src/a.test.ts'],
+      }).reasons.join('\n'),
+    ).toContain('report has no test cases')
   })
 })
 

@@ -1,9 +1,8 @@
-import { runFix } from './commands/fix.ts'
 import { runPublish } from './commands/publish.ts'
-import { runProve } from './commands/prove.ts'
 import { runRevert } from './commands/revert.ts'
 import { runStart } from './commands/start.ts'
 import { runStatus } from './commands/status.ts'
+import { runVerify } from './commands/verify.ts'
 import { runWatch } from './commands/watch.ts'
 import { runInit } from './config.ts'
 import { EXIT_MANUAL, EXIT_OK, RedgreenError } from './errors.ts'
@@ -11,41 +10,40 @@ import { createRuntime, type Runtime } from './runtime.ts'
 
 export const VERSION = '0.1.0'
 
-export const HELP_TEXT = `redgreen — test-first regression proof for pull requests
+export const HELP_TEXT = `redgreen — test-first regression proof for pull requests and branches
 
 Usage: redgreen <command> [options]
 
 Commands:
   init [--force]                    Detect the test runner and write redgreen.config.json
-  start <pr-url>                    Create a dedicated worktree at the PR head
-  prove --file <path>|--id <id>    Run tests, check red evidence, commit the test commit
-  fix                              Run tests, check green evidence, commit the fix commit
-  publish                          Push both commits and post the generated PR comment
-  status                           Show SHAs, PR head match, CI status, and comment
+  start <target>                    Create a .redgreen worktree and branch at a PR or branch head
+  verify                            Verify the two manual commits and open a dry-run preview
+  publish                           Push the two commits to your fork and open a redgreen PR
+  status                            Show SHAs, target head, CI status, and comment
   watch [--interval ms] [--timeout ms]
                                    Wait for CI on the fix commit and update the comment
-  revert                           Withdraw the published evidence
+  revert                            Close the redgreen PR and clean up the worktree
 
-Common options:
+Options:
+  --no-baseline                    Skip the baseline test run in verify
+  --no-preview                     Do not start the local read-only preview server
   --pr <url>                       Select a session explicitly
-  -m, --message <text>             Commit message for prove or fix
   -h, --help                       Show this help
   -V, --version                    Show the version
 
 Exit codes:
   0  success
-  1  red/green gate not passed (modify the test or fix and rerun)
+  1  verification gate not passed
   2  refused, manual action needed, or command error
 `
 
 export interface ParsedArgs {
   command: string
   positionals: string[]
-  files: string[]
-  ids: string[]
   force: boolean
   help: boolean
-  message?: string
+  baseline: boolean
+  preview: boolean
   pr?: string
   intervalMs?: number
   timeoutMs?: number
@@ -55,10 +53,10 @@ export function parseCliArgs(argv: string[]): ParsedArgs {
   const parsed: ParsedArgs = {
     command: 'help',
     positionals: [],
-    files: [],
-    ids: [],
     force: false,
     help: false,
+    baseline: true,
+    preview: true,
   }
   const args = [...argv]
   const first = args.shift()
@@ -83,9 +81,8 @@ export function parseCliArgs(argv: string[]): ParsedArgs {
     }
     if (name === '--help' || name === '-h') parsed.help = true
     else if (name === '--force') parsed.force = true
-    else if (name === '--file') parsed.files.push(value())
-    else if (name === '--id') parsed.ids.push(value())
-    else if (name === '--message' || name === '-m') parsed.message = value()
+    else if (name === '--no-baseline') parsed.baseline = false
+    else if (name === '--no-preview') parsed.preview = false
     else if (name === '--pr') parsed.pr = value()
     else if (name === '--interval') parsed.intervalMs = parseDuration(value(), name)
     else if (name === '--timeout') parsed.timeoutMs = parseDuration(value(), name)
@@ -123,22 +120,16 @@ export async function runCli(argv: string[], runtime: Runtime = createRuntime())
         return await runInit(runtime, { force: parsed.force })
       case 'start': {
         const url = parsed.positionals[0]
-        if (!url) throw new RedgreenError('usage: redgreen start <pr-url>')
+        if (!url) throw new RedgreenError('usage: redgreen start <target>')
         return await runStart(runtime, url)
       }
-      case 'prove':
+      case 'verify':
         if (parsed.positionals.length > 0) {
-          throw new RedgreenError(`unexpected argument for prove: ${parsed.positionals[0]}`)
+          throw new RedgreenError(`unexpected argument for verify: ${parsed.positionals[0]}`)
         }
-        return await runProve(runtime, {
-          ids: parsed.ids,
-          files: parsed.files,
-          ...(parsed.message ? { message: parsed.message } : {}),
-          ...prOption,
-        })
-      case 'fix':
-        return await runFix(runtime, {
-          ...(parsed.message ? { message: parsed.message } : {}),
+        return await runVerify(runtime, {
+          baseline: parsed.baseline,
+          preview: parsed.preview,
           ...prOption,
         })
       case 'publish':

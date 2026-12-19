@@ -1,5 +1,7 @@
 export { HELP_TEXT, VERSION, parseCliArgs, runCli } from './cli.ts'
 export type { ParsedArgs } from './cli.ts'
 export { loadConfig, parseConfig, resolveReportPath, runInit } from './config.ts'
-export { evaluateGreen, evaluateRed, failureSet, setDifference } from './gates.ts'
+export { evaluateVerification, failureSet, setDifference } from './gates.ts'
 export { renderComment, renderForkPrBody } from './comment.ts'
+export { renderPreviewHtml, startPreviewServer } from './preview.ts'
+export { runVerify } from './commands/verify.ts'
