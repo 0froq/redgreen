@@ -1,7 +1,7 @@
 import { refreshCiAndComment } from '../comment-sync.ts'
 import { EXIT_MANUAL, EXIT_OK } from '../errors.ts'
 import { repoContext } from '../git.ts'
-import { viewPr } from '../github.ts'
+import { targetHead } from '../github.ts'
 import type { Runtime } from '../runtime.ts'
 import { resolveSession } from '../session.ts'
 import { assertStatus, writeRecord } from '../state.ts'
@@ -26,9 +26,9 @@ export async function runWatch(runtime: Runtime, options: WatchOptions = {}): Pr
   const deadline = Date.now() + timeout
 
   for (;;) {
-    const view = await viewPr(runtime, record.pr.url, ctx.mainRoot)
-    if (view.state !== 'OPEN') {
-      runtime.err(`watch stopped: PR is ${view.state}`)
+    const target = await targetHead(runtime, record.pr, ctx.mainRoot)
+    if (target.state !== 'OPEN') {
+      runtime.err(`watch stopped: PR is ${target.state}`)
       return EXIT_MANUAL
     }
     const result = await refreshCiAndComment(runtime, record)

@@ -9,10 +9,10 @@ import {
   repoContext,
   worktreeChanges,
 } from '../git.ts'
-import { createForkPr, ensureFork, repoPushPermission, viewPr } from '../github.ts'
+import { createForkPr, ensureFork, fetchBranchHead, viewPr } from '../github.ts'
 import type { Runtime } from '../runtime.ts'
 import { resolveSession } from '../session.ts'
-import { assertStatus, transition, writeRecord, type PublishMode } from '../state.ts'
+import { assertStatus, branchSlug, transition, writeRecord } from '../state.ts'
 
 export interface PublishOptions {
   pr?: string
@@ -37,84 +37,76 @@ export async function runPublish(runtime: Runtime, options: PublishOptions = {})
     throw new RedgreenError(`worktree HEAD ${head} is not the recorded fix commit ${green.sha}`)
   }
 
-  const view = await viewPr(runtime, record.pr.url, ctx.mainRoot)
-  if (view.state !== 'OPEN') {
-    throw new RedgreenError(`PR ${record.pr.url} is ${view.state}; refusing to publish`)
-  }
-  const startHeadMatches = view.headRefOid === record.pr.startSha
-  const resumeAfterPush = record.publish !== undefined && view.headRefOid === green.sha
-  if (!startHeadMatches && !resumeAfterPush) {
-    throw new RedgreenError(
-      `PR head moved from ${record.pr.startSha} to ${view.headRefOid}; refusing to publish`,
-    )
-  }
-
-  let mode: PublishMode
-  if (record.publish) {
-    mode = record.publish.mode
-  } else {
-    const canWrite =
-      view.maintainerCanModify ||
-      record.pr.maintainerCanModify ||
-      (await repoPushPermission(runtime, record.pr.headRepo))
-    mode = canWrite ? 'branch' : 'fork'
-  }
-
-  let remote: string
-  let branch: string
-  let forkOwner: string | undefined
-  if (mode === 'branch') {
-    remote = record.publish?.remote ?? record.pr.headRepo
-    branch = record.publish?.branch ?? record.pr.headBranch
-  } else {
-    remote =
-      record.publish?.remote ?? (await ensureFork(runtime, `${record.pr.owner}/${record.pr.repo}`))
-    branch = record.publish?.branch ?? `pr-${record.pr.number}`
-    forkOwner = remote.split('/')[0]
-  }
-
-  const remoteUrl = `https://github.com/${remote}.git`
-  const remoteSha = await lsRemoteHead(runtime, remoteUrl, branch, ctx.mainRoot)
-  if (remoteSha !== green.sha) {
-    if (mode === 'branch' && remoteSha !== record.pr.startSha) {
+  if (record.pr.number > 0) {
+    const view = await viewPr(runtime, record.pr.url, ctx.mainRoot)
+    if (view.state !== 'OPEN') {
+      throw new RedgreenError(`PR ${record.pr.url} is ${view.state}; refusing to publish`)
+    }
+    if (view.headRefOid !== record.pr.startSha) {
       throw new RedgreenError(
-        `branch ${branch} on ${remote} is at ${remoteSha ?? 'nothing'}, expected start commit ${record.pr.startSha}; refusing to push`,
+        `PR head moved from ${record.pr.startSha} to ${view.headRefOid}; refusing to publish`,
       )
     }
-    if (mode === 'fork' && remoteSha !== undefined) {
+  } else {
+    const branchHead = await fetchBranchHead(
+      runtime,
+      `${record.pr.owner}/${record.pr.repo}`,
+      record.pr.headBranch,
+    )
+    if (branchHead !== record.pr.startSha) {
       throw new RedgreenError(
-        `fork branch ${branch} on ${remote} already exists at ${remoteSha}; refusing to push`,
+        `target branch ${record.pr.headBranch} moved from ${record.pr.startSha} to ${branchHead}; refusing to publish`,
+      )
+    }
+  }
+
+  const baseRepo =
+    record.pr.number > 0
+      ? `${record.pr.headOwner}/${record.pr.headRepoName}`
+      : `${record.pr.owner}/${record.pr.repo}`
+  const forkFull =
+    record.publish?.remote ?? (await ensureFork(runtime, `${record.pr.owner}/${record.pr.repo}`))
+  const forkOwner = forkFull.split('/')[0] as string
+  const branch =
+    record.publish?.branch ??
+    (record.pr.number > 0
+      ? `pr-${record.pr.number}`
+      : `pr-${branchSlug(record.pr.headBranch)}-${record.pr.startSha.slice(0, 7)}`)
+  const remoteUrl = `https://github.com/${forkFull}.git`
+  const remoteSha = await lsRemoteHead(runtime, remoteUrl, branch, ctx.mainRoot)
+  if (remoteSha !== green.sha) {
+    if (remoteSha !== undefined) {
+      throw new RedgreenError(
+        `fork branch ${branch} on ${forkFull} already exists at ${remoteSha}; refusing to push`,
       )
     }
     await pushToRemote(runtime, remoteUrl, `HEAD:refs/heads/${branch}`, record.worktree)
-  } else if (mode === 'branch' && !record.publish) {
-    // Another actor reached the fix commit before us; treat as published state.
   }
 
   let forkPr = record.publish?.forkPr
-  if (mode === 'fork' && !forkPr) {
+  if (!forkPr) {
     const testDiff = await commitDiff(runtime, record.worktree, red.sha)
-    const targetRepo = `${record.pr.headOwner}/${record.pr.headRepoName}`
     const created = await createForkPr(runtime, {
-      repo: targetRepo,
+      repo: baseRepo,
       base: record.pr.headBranch,
       head: `${forkOwner}:${branch}`,
       title: renderForkPrTitle(record),
-      body: renderForkPrBody({ record, prUrl: record.pr.url, testDiff, commitRepo: remote }),
+      body: renderForkPrBody({ record, prUrl: record.pr.url, testDiff, commitRepo: forkFull }),
       cwd: record.worktree,
     })
+    const [baseOwner, baseRepoName] = baseRepo.split('/') as [string, string]
     forkPr = {
-      owner: record.pr.headOwner,
-      repo: record.pr.headRepoName,
+      owner: baseOwner,
+      repo: baseRepoName,
       number: created.number,
       url: created.url,
     }
   }
 
-  if (!record.ci) record.ci = { status: mode === 'branch' ? 'pending' : 'none' }
+  if (!record.ci) record.ci = { status: 'none' }
   record.publish = {
-    mode,
-    remote,
+    mode: 'fork',
+    remote: forkFull,
     branch,
     testSha: red.sha,
     fixSha: green.sha,
@@ -123,15 +115,19 @@ export async function runPublish(runtime: Runtime, options: PublishOptions = {})
   // Persist the push result before posting the comment so a failed comment call can be resumed.
   await writeRecord(ctx.commonDir, record)
 
-  const sync = await syncComment(runtime, record)
+  let commentUrl: string | undefined
+  if (record.pr.number > 0) {
+    const sync = await syncComment(runtime, record)
+    commentUrl = sync.url ?? record.comment?.url
+  }
   transition(record, 'published')
   await writeRecord(ctx.commonDir, record)
 
-  runtime.out(`published: ${mode} path ${remote}:${branch}`)
+  runtime.out(`published: fork path ${forkFull}:${branch}`)
   runtime.out(`test commit: ${red.sha}`)
   runtime.out(`fix commit: ${green.sha}`)
   if (forkPr) runtime.out(`fork PR: ${forkPr.url}`)
-  runtime.out(`comment: ${sync.url ?? record.comment?.id ?? 'unknown'}`)
-  runtime.out(mode === 'branch' ? 'CI: pending' : 'CI: not run')
+  runtime.out(`comment: ${commentUrl ?? record.comment?.id ?? 'none'}`)
+  runtime.out('CI: not run')
   return EXIT_OK
 }

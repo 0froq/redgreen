@@ -72,6 +72,22 @@ describe('state paths', () => {
     )
     expect(worktreePath('/common', pr)).toBe('/common/redgreen/worktrees/up-redgreen-7')
   })
+
+  it('keys branch-target sessions by a branch slug', () => {
+    const branchTarget = {
+      owner: 'up',
+      repo: 'redgreen',
+      number: 0,
+      url: 'https://github.com/up/redgreen/tree/target/branch',
+      branch: 'target/branch',
+    }
+    expect(sessionDir('/common', branchTarget)).toBe(
+      '/common/redgreen/sessions/up/redgreen/branch-target-branch',
+    )
+    expect(worktreePath('/common', branchTarget)).toBe(
+      '/common/redgreen/worktrees/up-redgreen-branch-target-branch',
+    )
+  })
 })
 
 describe('records', () => {

@@ -1,8 +1,8 @@
 # redgreen
 
-Test-first regression proof for pull requests.
+Test-first regression proof for pull requests and branches.
 
-When a reviewer suspects a bug in a PR, a regression test that fails on the PR head is executable evidence. `redgreen` drives that flow from the command line: create a worktree at the PR head, prove the new test fails, commit the test, apply the fix, prove the target passes without new failures, then push both commits and post a generated comment with the evidence.
+When a reviewer suspects a bug in a PR or branch, a regression test that fails on the target head is executable evidence. `redgreen` drives that flow from the command line: create a worktree at the target head, prove the new test fails, commit the test, apply the fix, prove the target passes without new failures, then push both commits to the maintainer fork and open a redgreen PR toward the contributor or target branch.
 
 Package name: `@froq/redgreen`. Binary: `redgreen`. The name is not final.
 
@@ -28,18 +28,18 @@ pnpm build
 
 Run `redgreen --help` for the full list.
 
-| Command                                           | Purpose                                                                                                                                                                                                                                                                   |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `redgreen init [--force]`                         | Detect the test runner and write `redgreen.config.json` at the main checkout root. `--force` overwrites an existing config.                                                                                                                                               |
-| `redgreen start <pr-url>`                         | Fetch the PR head, create a dedicated worktree and branch under the git common dir, run the configured `setup` command, and record the session. Refuses closed PRs, existing sessions, and existing worktrees.                                                            |
-| `redgreen prove --file <path>` / `--id <test-id>` | Run the configured tests, parse the structured report, require every target test to fail with an assertion, commit the working tree changes as the test commit, and record the red evidence.                                                                              |
-| `redgreen fix`                                    | Run the tests again, require every target test to pass and no new failures against the red failing set, commit the working tree changes as the fix commit, and record the green evidence.                                                                                 |
-| `redgreen publish`                                | Require a clean worktree and an unchanged PR head. Push both commits to the contributor branch when the maintainer can write there, otherwise push to the maintainer fork branch `pr-<n>` and open a cross-fork PR to the contributor branch. Post one generated comment. |
-| `redgreen status`                                 | Show the start head, test and fix commits, current PR head relation, CI state, comment, and fork PR. Sync the comment when CI has completed.                                                                                                                              |
-| `redgreen watch [--interval ms] [--timeout ms]`   | Poll CI on the fix commit until it finishes, then edit the comment with the green or failed CI link. Exits 2 on timeout or a closed PR.                                                                                                                                   |
-| `redgreen revert`                                 | Withdraw published evidence. Branch path creates one revert commit undoing both commits and pushes it. Fork path closes the fork PR.                                                                                                                                      |
+| Command                                           | Purpose                                                                                                                                                                                                                                                                                                                             |
+| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `redgreen init [--force]`                         | Detect the test runner and write `redgreen.config.json` at the main checkout root. `--force` overwrites an existing config.                                                                                                                                                                                                         |
+| `redgreen start <target>`                         | Accept a PR URL, a branch URL (`https://github.com/<owner>/<repo>/tree/<branch>`), or `<owner>/<repo>#<branch>`. Fetch the target head, create a dedicated worktree and branch under the git common dir, run the configured `setup` command, and record the session. Refuses closed PRs, existing sessions, and existing worktrees. |
+| `redgreen prove --file <path>` / `--id <test-id>` | Run the configured tests, parse the structured report, require every target test to fail with an assertion, commit the working tree changes as the test commit, and record the red evidence.                                                                                                                                        |
+| `redgreen fix`                                    | Run the tests again, require every target test to pass and no new failures against the red failing set, commit the working tree changes as the fix commit, and record the green evidence.                                                                                                                                           |
+| `redgreen publish`                                | Require a clean worktree and an unchanged target head. Push both commits to the maintainer fork and open a redgreen PR toward the contributor branch (PR target) or target branch (branch target). For a PR target, post one generated comment on the original PR linking the redgreen PR.                                          |
+| `redgreen status`                                 | Show the start head, test and fix commits, current target head relation, CI state, comment, and fork PR.                                                                                                                                                                                                                            |
+| `redgreen watch [--interval ms] [--timeout ms]`   | Poll CI on the fix commit until it finishes, then edit the comment with the CI result. For fork publications CI is `none` and the command finishes immediately. Exits 2 on timeout or a closed PR.                                                                                                                                  |
+| `redgreen revert`                                 | Withdraw published evidence by closing the fork PR and cleaning up the dedicated worktree and local branch.                                                                                                                                                                                                                         |
 
-Every command accepts `--pr <url>` to choose a session when more than one exists. Run inside a session worktree to select it implicitly.
+Every command accepts `--pr <url>` with a PR URL or branch URL to choose a session when more than one exists. Run inside a session worktree to select it implicitly.
 
 ## Exit codes
 
@@ -85,7 +85,11 @@ Green gate: every target test is present and passed, and `failing(fix) - failing
 
 The comment is rendered only from the local session record: the local-results note, evidence sentence with commit links, the test commit diff, failing assertion excerpt, passing output excerpt, still-failing list, reproduce commands, optional fork PR link, and the CI line. Excerpts truncate at 1500 characters and diffs at 4000 characters. Full logs stay local.
 
-Fork path PR descriptions are generated from the same record and state that no CI run is attached.
+The redgreen PR body is generated from the same record and states that no CI run is attached. For a branch target, there is no original PR comment. For a PR target, the comment on the original PR links the generated redgreen PR.
+
+## Agent skill
+
+The package ships an agent skill at `skills/froq-redgreen/SKILL.md`. Copy it into an agent's skills directory to guide that agent through the start, prove, fix, and publish steps.
 
 ## Local records
 
@@ -93,10 +97,10 @@ Session records and logs live inside the git common dir, outside the work tree:
 
 ```text
 <git-common-dir>/redgreen/
-  sessions/<owner>/<repo>/<number>/record.json
-  sessions/<owner>/<repo>/<number>/logs/{red,green}.log
-  sessions/<owner>/<repo>/<number>/logs/{red,green}-report.*
-  worktrees/<owner>-<repo>-<number>/
+  sessions/<owner>/<repo>/<number-or-branch-slug>/record.json
+  sessions/<owner>/<repo>/<number-or-branch-slug>/logs/{red,green}.log
+  sessions/<owner>/<repo>/<number-or-branch-slug>/logs/{red,green}-report.*
+  worktrees/<owner>-<repo>-<number-or-branch-slug>/
 ```
 
 State moves `started -> red -> green -> published -> reverted`. CI state is stored separately and never rewrites red or green evidence.

@@ -14,9 +14,11 @@ export interface PrIdentity {
   repo: string
   number: number
   url: string
+  branch?: string
 }
 
 export interface SessionPr extends PrIdentity {
+  branch?: string
   title?: string
   baseRefName: string
   baseSha: string
@@ -118,8 +120,17 @@ export function storeDir(commonDir: string): string {
   return join(commonDir, 'redgreen')
 }
 
+export function branchSlug(branch: string): string {
+  return branch.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'target'
+}
+
+export function targetKey(pr: PrIdentity): string {
+  if (pr.number > 0) return String(pr.number)
+  return `branch-${branchSlug(pr.branch ?? 'target')}`
+}
+
 export function sessionDir(commonDir: string, pr: PrIdentity): string {
-  return join(storeDir(commonDir), 'sessions', pr.owner, pr.repo, String(pr.number))
+  return join(storeDir(commonDir), 'sessions', pr.owner, pr.repo, targetKey(pr))
 }
 
 export function recordPath(commonDir: string, pr: PrIdentity): string {
@@ -135,7 +146,7 @@ export function logPath(commonDir: string, pr: PrIdentity, name: string): string
 }
 
 export function worktreePath(commonDir: string, pr: PrIdentity): string {
-  return join(storeDir(commonDir), 'worktrees', `${pr.owner}-${pr.repo}-${pr.number}`)
+  return join(storeDir(commonDir), 'worktrees', `${pr.owner}-${pr.repo}-${targetKey(pr)}`)
 }
 
 export async function readRecord(

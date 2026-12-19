@@ -1,7 +1,7 @@
 import { refreshCiAndComment } from '../comment-sync.ts'
 import { EXIT_OK } from '../errors.ts'
 import { repoContext } from '../git.ts'
-import { viewPr } from '../github.ts'
+import { targetHead } from '../github.ts'
 import type { Runtime } from '../runtime.ts'
 import { resolveSession } from '../session.ts'
 import { writeRecord, type SessionRecord } from '../state.ts'
@@ -24,7 +24,7 @@ export function formatCi(status: string, url?: string): string {
 export async function runStatus(runtime: Runtime, options: StatusOptions = {}): Promise<number> {
   const ctx = await repoContext(runtime)
   const record = await resolveSession(runtime, ctx, options.pr)
-  const view = await viewPr(runtime, record.pr.url, ctx.mainRoot)
+  const target = await targetHead(runtime, record.pr, ctx.mainRoot)
 
   const trackCi = record.status === 'published' || record.publish !== undefined
   let commentUpdated = false
@@ -42,7 +42,9 @@ export async function runStatus(runtime: Runtime, options: StatusOptions = {}): 
   runtime.out(`test commit: ${record.test.red?.sha ?? 'none'}`)
   runtime.out(`fix commit: ${record.test.green?.sha ?? 'none'}`)
   runtime.out(`worktree: ${record.worktree}`)
-  runtime.out(`PR head: ${view.headRefOid} (${headRelation(record, view.headRefOid)})`)
+  runtime.out(
+    `${record.pr.number > 0 ? 'PR head' : 'branch head'}: ${target.headSha} (${headRelation(record, target.headSha)})`,
+  )
   runtime.out(`CI: ${ciLine}`)
   runtime.out(`comment: ${record.comment?.url ?? record.comment?.id ?? 'none'}`)
   if (record.publish?.forkPr) runtime.out(`fork PR: ${record.publish.forkPr.url}`)

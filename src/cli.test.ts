@@ -148,7 +148,8 @@ describe('CLI lifecycle', () => {
 
     out.length = 0
     expect(await runCli(['publish'], runtime)).toBe(0)
-    expect(out.join('\n')).toContain('published: branch path contrib/redgreen:feature')
+    expect(out.join('\n')).toContain('published: fork path maint/redgreen:pr-7')
+    expect(out.join('\n')).toContain('fork PR: https://github.com/contrib/redgreen/pull/12')
     expect((await readRecord(common, pr))?.status).toBe('published')
 
     out.length = 0
@@ -160,7 +161,7 @@ describe('CLI lifecycle', () => {
 
     out.length = 0
     expect(await runCli(['revert'], runtime)).toBe(0)
-    expect(out.join('\n')).toContain('reverted: contrib/redgreen:feature')
+    expect(out.join('\n')).toContain('closed fork PR: https://github.com/contrib/redgreen/pull/12')
     expect((await readRecord(common, pr))?.status).toBe('reverted')
   })
 })

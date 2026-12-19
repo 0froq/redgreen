@@ -1,5 +1,5 @@
 import { RedgreenError } from './errors.ts'
-import { parsePrUrl } from './github.ts'
+import { parseTargetUrl } from './github.ts'
 import type { RepoContext } from './git.ts'
 import type { Runtime } from './runtime.ts'
 import { findRecordByWorktree, listRecords, readRecord, type SessionRecord } from './state.ts'
@@ -10,7 +10,7 @@ export async function resolveSession(
   prArgument?: string,
 ): Promise<SessionRecord> {
   if (prArgument) {
-    const pr = parsePrUrl(prArgument)
+    const pr = parseTargetUrl(prArgument)
     const record = await readRecord(ctx.commonDir, pr)
     if (!record) throw new RedgreenError(`no redgreen session for ${pr.url}`)
     if (record.worktree !== ctx.root && record.worktree !== ctx.mainRoot) {

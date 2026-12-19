@@ -138,7 +138,11 @@ export function renderComment(input: CommentInput): string {
 
 export function renderForkPrTitle(record: SessionRecord): string {
   const target = record.test.red?.targetIds[0] ?? 'regression test'
-  return `test: add failing regression test for ${record.pr.owner}/${record.pr.repo}#${record.pr.number} (${target})`
+  const label =
+    record.pr.number > 0
+      ? `${record.pr.owner}/${record.pr.repo}#${record.pr.number}`
+      : `${record.pr.owner}/${record.pr.repo}@${record.pr.headBranch}`
+  return `test: add failing regression test for ${label} (${target})`
 }
 
 export type ForkPrBodyInput = Omit<CommentInput, 'urls'> & {

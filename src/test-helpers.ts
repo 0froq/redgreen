@@ -144,6 +144,14 @@ if (/^repos\\/[^/]+\\/[^/]+$/.test(endpoint)) {
   }
   fail('Not Found')
 }
+const branch = /^repos\\/([^/]+)\\/([^/]+)\\/branches\\/(.+)$/.exec(endpoint)
+if (branch) {
+  const name = decodeURIComponent(branch[3])
+  const key = branch[1] + '/' + branch[2] + '#' + name
+  const sha = state.branches?.[key]
+  if (!sha) fail('Branch not found')
+  return out({ name, commit: { sha } })
+}
 const comments = /^repos\\/([^/]+)\\/([^/]+)\\/issues\\/(\\d+)\\/comments$/.exec(endpoint)
 if (comments && method === 'POST') {
   const id = state.nextCommentId ?? 1001
@@ -246,6 +254,7 @@ export async function createFixture(): Promise<Fixture> {
 
   gitSync(repo, ['push', '-q', upstreamBare, 'HEAD:refs/heads/main'])
   gitSync(repo, ['push', '-q', contribBare, 'HEAD:refs/heads/feature'])
+  gitSync(repo, ['push', '-q', contribBare, 'HEAD:refs/heads/target-branch'])
   gitSync(repo, [
     'config',
     `url.${contribBare}.insteadOf`,
@@ -284,6 +293,10 @@ export async function createFixture(): Promise<Fixture> {
         nextPrNumber: 12,
         checkRuns: { total_count: 0, check_runs: [] },
         combinedStatus: { state: 'pending', statuses: [] },
+        branches: {
+          'contrib/redgreen#feature': startSha,
+          'contrib/redgreen#target-branch': startSha,
+        },
       },
       null,
       2,

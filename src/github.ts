@@ -21,17 +21,84 @@ export interface ParsedPrUrl {
   repo: string
   number: number
   url: string
+  branch?: string
 }
 
-export function parsePrUrl(url: string): ParsedPrUrl {
-  const match = /^https?:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)(?:\/.*)?$/.exec(
-    url.trim(),
+export function parseTargetUrl(input: string): ParsedPrUrl {
+  const url = input.trim()
+  const pr = /^https?:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)(?:\/.*)?$/.exec(url)
+  if (pr) {
+    const owner = pr[1] as string
+    const repo = pr[2] as string
+    const number = Number(pr[3])
+    return { owner, repo, number, url: `https://github.com/${owner}/${repo}/pull/${number}` }
+  }
+  const tree = /^https?:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/tree\/(.+?)\/?$/.exec(url)
+  if (tree) {
+    const owner = tree[1] as string
+    const repo = tree[2] as string
+    const branch = decodeBranch(tree[3] as string)
+    return {
+      owner,
+      repo,
+      number: 0,
+      url: `https://github.com/${owner}/${repo}/tree/${branch}`,
+      branch,
+    }
+  }
+  const shorthand = /^([^/\s#]+)\/([^/\s#]+)#(.+)$/.exec(url)
+  if (shorthand) {
+    const owner = shorthand[1] as string
+    const repo = shorthand[2] as string
+    const branch = shorthand[3] as string
+    return {
+      owner,
+      repo,
+      number: 0,
+      url: `https://github.com/${owner}/${repo}/tree/${branch}`,
+      branch,
+    }
+  }
+  throw new RedgreenError(`not a GitHub pull request URL or branch target: ${input}`)
+}
+
+function decodeBranch(value: string): string {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+export async function fetchBranchHead(
+  runtime: Runtime,
+  repoFullName: string,
+  branch: string,
+): Promise<string> {
+  const response = (await ghApi(
+    runtime,
+    `repos/${repoFullName}/branches/${encodeURIComponent(branch)}`,
+  )) as { commit?: { sha?: string } }
+  const sha = response?.commit?.sha
+  if (!sha) throw new RedgreenError(`branch ${branch} in ${repoFullName} has no head commit`)
+  return sha
+}
+
+export async function targetHead(
+  runtime: Runtime,
+  target: { owner: string; repo: string; number: number; url: string; headBranch: string },
+  cwd?: string,
+): Promise<{ headSha: string; state: string }> {
+  if (target.number > 0) {
+    const view = await viewPr(runtime, target.url, cwd)
+    return { headSha: view.headRefOid, state: view.state }
+  }
+  const headSha = await fetchBranchHead(
+    runtime,
+    `${target.owner}/${target.repo}`,
+    target.headBranch,
   )
-  if (!match) throw new RedgreenError(`not a GitHub pull request URL: ${url}`)
-  const owner = match[1] as string
-  const repo = match[2] as string
-  const number = Number(match[3])
-  return { owner, repo, number, url: `https://github.com/${owner}/${repo}/pull/${number}` }
+  return { headSha, state: 'OPEN' }
 }
 
 export function headRepoFullName(view: PrView): string {
@@ -101,17 +168,6 @@ export async function ghApi(
     return JSON.parse(text) as unknown
   } catch {
     return text
-  }
-}
-
-export async function repoPushPermission(runtime: Runtime, repoFullName: string): Promise<boolean> {
-  try {
-    const repo = (await ghApi(runtime, `repos/${repoFullName}`)) as {
-      permissions?: { push?: boolean }
-    }
-    return repo?.permissions?.push === true
-  } catch {
-    return false
   }
 }
 

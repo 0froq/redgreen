@@ -5,17 +5,43 @@ import { dirname } from 'node:path'
 import { loadConfig } from '../config.ts'
 import { EXIT_OK, RedgreenError } from '../errors.ts'
 import { clean, git, gitAuthed, gitOk, repoContext } from '../git.ts'
-import { headRepoFullName, parsePrUrl, viewPr } from '../github.ts'
+import { fetchBranchHead, headRepoFullName, parseTargetUrl, viewPr } from '../github.ts'
 import type { Runtime } from '../runtime.ts'
-import { readRecord, worktreePath, writeRecord, type SessionRecord } from '../state.ts'
+import { branchSlug, readRecord, worktreePath, writeRecord, type SessionRecord } from '../state.ts'
 
 export async function runStart(runtime: Runtime, prUrl: string): Promise<number> {
-  const parsed = parsePrUrl(prUrl)
+  const parsed = parseTargetUrl(prUrl)
   const ctx = await repoContext(runtime)
   const config = await loadConfig(ctx)
-  const view = await viewPr(runtime, parsed.url, ctx.mainRoot)
-  if (view.state !== 'OPEN') {
-    throw new RedgreenError(`PR ${parsed.url} is ${view.state}; only open PRs can be started`)
+
+  let startSha: string
+  let headRepo: string
+  let headBranch: string
+  let baseRefName: string
+  let baseSha: string
+  let title: string | undefined
+  let isCrossRepository = false
+  let maintainerCanModify = false
+
+  if (parsed.branch) {
+    headRepo = `${parsed.owner}/${parsed.repo}`
+    headBranch = parsed.branch
+    startSha = await fetchBranchHead(runtime, headRepo, headBranch)
+    baseRefName = headBranch
+    baseSha = startSha
+  } else {
+    const view = await viewPr(runtime, parsed.url, ctx.mainRoot)
+    if (view.state !== 'OPEN') {
+      throw new RedgreenError(`PR ${parsed.url} is ${view.state}; only open PRs can be started`)
+    }
+    startSha = view.headRefOid
+    headRepo = headRepoFullName(view)
+    headBranch = view.headRefName
+    baseRefName = view.baseRefName
+    baseSha = view.baseRefOid
+    title = view.title
+    isCrossRepository = view.isCrossRepository
+    maintainerCanModify = view.maintainerCanModify
   }
 
   const existingRecord = await readRecord(ctx.commonDir, parsed)
@@ -34,30 +60,27 @@ export async function runStart(runtime: Runtime, prUrl: string): Promise<number>
     throw new RedgreenError(`worktree already exists: ${worktree}`)
   }
 
-  const startSha = view.headRefOid
-  const headRepo = headRepoFullName(view)
   const remoteUrl = `https://github.com/${headRepo}.git`
-
-  const fetched = await gitAuthed(runtime, ['fetch', remoteUrl, view.headRefName], ctx.mainRoot)
+  const fetched = await gitAuthed(runtime, ['fetch', remoteUrl, headBranch], ctx.mainRoot)
   let fetchedSha =
     fetched.code === 0 ? await gitOk(runtime, ['rev-parse', 'FETCH_HEAD'], ctx.mainRoot) : ''
   if (fetchedSha !== startSha) {
     const bySha = await gitAuthed(runtime, ['fetch', remoteUrl, startSha], ctx.mainRoot)
-    if (bySha.code === 0)
+    if (bySha.code === 0) {
       fetchedSha = await gitOk(runtime, ['rev-parse', 'FETCH_HEAD'], ctx.mainRoot)
+    }
   }
   if (fetchedSha !== startSha) {
     throw new RedgreenError(
-      `could not fetch PR head ${startSha} from ${remoteUrl} ${view.headRefName}${fetched.code !== 0 ? `: ${clean(fetched.stderr)}` : ''}`,
+      `could not fetch target head ${startSha} from ${remoteUrl} ${headBranch}${fetched.code !== 0 ? `: ${clean(fetched.stderr)}` : ''}`,
     )
   }
 
-  const branch = await pickBranchName(
-    runtime,
-    ctx.mainRoot,
-    `redgreen/pr-${parsed.number}`,
-    startSha,
-  )
+  const baseBranchName =
+    parsed.number > 0
+      ? `redgreen/pr-${parsed.number}`
+      : `redgreen/pr-${branchSlug(parsed.branch ?? 'target')}-${startSha.slice(0, 7)}`
+  const branch = await pickBranchName(runtime, ctx.mainRoot, baseBranchName, startSha)
   await mkdir(dirname(worktree), { recursive: true })
   const added = await git(
     runtime,
@@ -87,16 +110,17 @@ export async function runStart(runtime: Runtime, prUrl: string): Promise<number>
       repo: parsed.repo,
       number: parsed.number,
       url: parsed.url,
-      ...(view.title ? { title: view.title } : {}),
-      baseRefName: view.baseRefName,
-      baseSha: view.baseRefOid,
+      ...(parsed.branch ? { branch: parsed.branch } : {}),
+      ...(title ? { title } : {}),
+      baseRefName,
+      baseSha,
       headRepo,
       headOwner: headRepo.split('/')[0] as string,
       headRepoName: headRepo.split('/')[1] as string,
-      headBranch: view.headRefName,
+      headBranch,
       startSha,
-      isCrossRepository: view.isCrossRepository,
-      maintainerCanModify: view.maintainerCanModify,
+      isCrossRepository,
+      maintainerCanModify,
     },
     branch,
     worktree,

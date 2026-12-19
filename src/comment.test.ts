@@ -203,6 +203,19 @@ describe('renderForkPrBody', () => {
     expect(body).not.toContain('CI: ')
     expect(renderForkPrTitle(record)).toContain('up/redgreen#7')
   })
+
+  it('titles branch-target PRs by branch', () => {
+    const record = makeRecord()
+    record.pr = {
+      ...record.pr,
+      owner: 'contrib',
+      repo: 'redgreen',
+      number: 0,
+      url: 'https://github.com/contrib/redgreen/tree/target-branch',
+      headBranch: 'target-branch',
+    }
+    expect(renderForkPrTitle(record)).toContain('contrib/redgreen@target-branch')
+  })
 })
 
 describe('helpers', () => {

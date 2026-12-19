@@ -1,4 +1,3 @@
-import { chmodSync } from 'node:fs'
 import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -85,8 +84,8 @@ describe('publish preconditions', () => {
   })
 })
 
-describe('publish write-permission path', () => {
-  it('pushes both commits to the contributor branch and posts the generated comment', async () => {
+describe('publish always uses fork PR flow', () => {
+  it('opens a fork PR instead of pushing to the contributor branch when the maintainer has write permission', async () => {
     const item = await fixture()
     await updateFixtureState(item, { pushPermission: true })
     const { runtime, out, common, green } = await driveToGreen(item)
@@ -97,19 +96,26 @@ describe('publish write-permission path', () => {
     const record = (await readRecord(common, pr))!
     expect(record.status).toBe('published')
     expect(record.publish).toMatchObject({
-      mode: 'branch',
-      remote: 'contrib/redgreen',
-      branch: 'feature',
+      mode: 'fork',
+      remote: 'maint/redgreen',
+      branch: 'pr-7',
       testSha,
       fixSha,
+      forkPr: {
+        owner: 'contrib',
+        repo: 'redgreen',
+        number: 12,
+        url: 'https://github.com/contrib/redgreen/pull/12',
+      },
     })
-    expect(record.ci?.status).toBe('pending')
+    expect(record.ci?.status).toBe('none')
     expect(record.comment?.id).toBe('1001')
-    expect(out.join('\n')).toContain('published: branch path contrib/redgreen:feature')
+    expect(out.join('\n')).toContain('published: fork path maint/redgreen:pr-7')
 
-    expect(gitSync(item.contribBare, ['rev-parse', 'refs/heads/feature'])).toBe(fixSha)
-    expect(gitSync(item.contribBare, ['rev-parse', `${fixSha}^`])).toBe(testSha)
-    expect(gitSync(item.contribBare, ['rev-parse', `${testSha}^`])).toBe(item.startSha)
+    expect(gitSync(item.contribBare, ['rev-parse', 'refs/heads/feature'])).toBe(item.startSha)
+    expect(gitSync(item.forkBare, ['rev-parse', 'refs/heads/pr-7'])).toBe(fixSha)
+    expect(gitSync(item.forkBare, ['rev-parse', `${fixSha}^`])).toBe(testSha)
+    expect(gitSync(item.forkBare, ['rev-parse', `${testSha}^`])).toBe(item.startSha)
 
     const state = await readFixtureState(item)
     const comments = state.comments as Array<{ id: number; body: string }>
@@ -118,9 +124,12 @@ describe('publish write-permission path', () => {
     expect(body).toContain(
       '> These results were run locally. Behavior may differ from GitHub runners.',
     )
+    expect(body).toContain(
+      'Fork PR with the same commits: https://github.com/contrib/redgreen/pull/12',
+    )
     expect(body).toContain('diff --git a/src/regression.test.ts')
     expect(body).toContain('AssertionError')
-    expect(body).toContain('CI: pending')
+    expect(body).toContain('CI: not run')
     expect(body).toContain(
       'Still failing (unchanged, pre-existing): - `src/legacy.test.ts::known pre-existing failure`',
     )
@@ -175,81 +184,24 @@ describe('publish fork path', () => {
 })
 
 describe('status and CI comment sync', () => {
-  it('reports head match, pending CI, and syncs the comment once CI completes', async () => {
+  it('reports the original PR head and no CI for fork publications', async () => {
     const item = await fixture()
-    await updateFixtureState(item, { pushPermission: true })
-    const { runtime, common, green, out } = await driveToGreen(item)
+    const { runtime, common, out } = await driveToGreen(item)
     expect(await runPublish(runtime)).toBe(0)
-    const fixSha = green.test.green!.sha
 
-    await updateFixtureState(item, {
-      prHeadOverride: fixSha,
-      checkRuns: {
-        total_count: 1,
-        check_runs: [{ status: 'in_progress', conclusion: null, html_url: 'https://checks/run/1' }],
-      },
-    })
     out.length = 0
     expect(await runStatus(runtime)).toBe(0)
-    const pendingOut = out.join('\n')
-    expect(pendingOut).toContain(`PR head: ${fixSha} (matches fix commit)`)
-    expect(pendingOut).toContain('CI: pending')
-    expect(pendingOut).not.toContain('comment updated:')
-
-    await updateFixtureState(item, {
-      checkRuns: {
-        total_count: 1,
-        check_runs: [
-          { status: 'completed', conclusion: 'success', html_url: 'https://checks/green' },
-        ],
-      },
-    })
-    out.length = 0
-    expect(await runStatus(runtime)).toBe(0)
-    expect(out.join('\n')).toContain('CI: success https://checks/green')
-    expect(out.join('\n')).toContain('comment updated:')
-
-    let record = (await readRecord(common, pr)) as SessionRecord
-    expect(record.ci?.status).toBe('success')
-    expect(record.comment?.ciKey).toContain('success')
-    let state = await readFixtureState(item)
-    let edits = state.commentEdits as Array<{ id: number; body: string }>
-    expect(edits.at(-1)?.body).toContain('CI: [green](https://checks/green)')
-
-    const editCount = edits.length
-    out.length = 0
-    expect(await runStatus(runtime)).toBe(0)
-    expect(out.join('\n')).not.toContain('comment updated:')
-    state = await readFixtureState(item)
-    expect((state.commentEdits as unknown[]).length).toBe(editCount)
-    record = (await readRecord(common, pr)) as SessionRecord
-    expect(record.ci?.status).toBe('success')
+    const statusOut = out.join('\n')
+    expect(statusOut).toContain(`PR head: ${item.startSha} (matches start head)`)
+    expect(statusOut).toContain('CI: none')
+    expect(statusOut).toContain('fork PR: https://github.com/contrib/redgreen/pull/12')
+    expect(statusOut).not.toContain('comment updated:')
+    const record = (await readRecord(common, pr)) as SessionRecord
+    expect(record.ci?.status).toBe('none')
   })
 })
 
 describe('CI edge cases', () => {
-  it('treats no CI as terminal on the branch path for status and watch', async () => {
-    const item = await fixture()
-    await updateFixtureState(item, { pushPermission: true })
-    const { runtime, out } = await driveToGreen(item)
-    expect(await runPublish(runtime)).toBe(0)
-
-    out.length = 0
-    expect(await runStatus(runtime)).toBe(0)
-    expect(out.join('\n')).toContain('CI: none')
-    expect(out.join('\n')).toContain('comment updated:')
-    let state = await readFixtureState(item)
-    let edits = state.commentEdits as Array<{ body: string }>
-    expect(edits.at(-1)?.body).toContain('CI: not run')
-
-    out.length = 0
-    expect(await runWatch(runtime, { intervalMs: 5, timeoutMs: 200 })).toBe(0)
-    expect(out.join('\n')).toContain('CI: none')
-    state = await readFixtureState(item)
-    edits = state.commentEdits as Array<{ body: string }>
-    expect(edits.at(-1)?.body).toContain('CI: not run')
-  })
-
   it('skips CI queries for fork sessions', async () => {
     const item = await fixture()
     const { runtime, out } = await driveToGreen(item)
@@ -293,61 +245,14 @@ describe('CI edge cases', () => {
 })
 
 describe('watch', () => {
-  it('times out while CI is pending and leaves saved records intact', async () => {
+  it('finishes immediately with CI none for fork publications', async () => {
     const item = await fixture()
-    await updateFixtureState(item, { pushPermission: true })
-    const { runtime, err } = await driveToGreen(item)
+    const { runtime, out } = await driveToGreen(item)
     expect(await runPublish(runtime)).toBe(0)
-    await updateFixtureState(item, {
-      checkRuns: { total_count: 1, check_runs: [{ status: 'queued', conclusion: null }] },
-    })
-    expect(await runWatch(runtime, { intervalMs: 5, timeoutMs: 25 })).toBe(2)
-    expect(err.join('\n')).toContain('timed out after 25ms')
-  })
-
-  it('updates the comment with a green CI link', async () => {
-    const item = await fixture()
-    await updateFixtureState(item, { pushPermission: true })
-    const { runtime, out, common } = await driveToGreen(item)
-    expect(await runPublish(runtime)).toBe(0)
-    await updateFixtureState(item, {
-      checkRuns: {
-        total_count: 1,
-        check_runs: [
-          { status: 'completed', conclusion: 'success', html_url: 'https://checks/green' },
-        ],
-      },
-    })
     out.length = 0
     expect(await runWatch(runtime, { intervalMs: 5, timeoutMs: 1000 })).toBe(0)
-    expect(out.join('\n')).toContain('CI: success https://checks/green')
-    expect(out.join('\n')).toContain('comment updated:')
-    const record = (await readRecord(common, pr))!
-    expect(record.ci?.status).toBe('success')
-    const state = await readFixtureState(item)
-    const edits = state.commentEdits as Array<{ body: string }>
-    expect(edits.at(-1)?.body).toContain('CI: [green](https://checks/green)')
-  })
-
-  it('updates the comment with a failed CI link and explains the failure', async () => {
-    const item = await fixture()
-    await updateFixtureState(item, { pushPermission: true })
-    const { runtime, out, err } = await driveToGreen(item)
-    expect(await runPublish(runtime)).toBe(0)
-    await updateFixtureState(item, {
-      checkRuns: {
-        total_count: 1,
-        check_runs: [
-          { status: 'completed', conclusion: 'failure', html_url: 'https://checks/failed' },
-        ],
-      },
-    })
-    expect(await runWatch(runtime, { intervalMs: 5, timeoutMs: 1000 })).toBe(0)
-    expect(out.join('\n')).toContain('CI: failure https://checks/failed')
-    expect(err.join('\n')).toContain('CI failed for fix commit')
-    const state = await readFixtureState(item)
-    const edits = state.commentEdits as Array<{ body: string }>
-    expect(edits.at(-1)?.body).toContain('CI: [failed](https://checks/failed)')
+    expect(out.join('\n')).toContain('CI: none')
+    expect(out.join('\n')).toContain('comment already updated:')
   })
 
   it('stops when the PR is closed', async () => {
@@ -362,80 +267,76 @@ describe('watch', () => {
   })
 })
 
-describe('revert', () => {
-  it('reverts both commits as one commit and pushes to the contributor branch', async () => {
+describe('branch target flow', () => {
+  it('starts from a branch target and opens the redgreen PR against that branch', async () => {
     const item = await fixture()
-    await updateFixtureState(item, { pushPermission: true })
-    const { runtime, common, out } = await driveToGreen(item)
-    expect(await runPublish(runtime)).toBe(0)
-    const published = (await readRecord(common, pr))!
-    const fixSha = published.test.green!.sha
+    const out: string[] = []
+    const err: string[] = []
+    const runtime = createRuntime({
+      cwd: item.repo,
+      env: item.env,
+      out: line => out.push(line),
+      err: line => err.push(line),
+    })
+    const targetUrl = 'https://github.com/contrib/redgreen/tree/target-branch'
+    expect(await runStart(runtime, targetUrl)).toBe(0)
+    const identity = {
+      owner: 'contrib',
+      repo: 'redgreen',
+      number: 0,
+      url: targetUrl,
+      branch: 'target-branch',
+    }
+    const common = join(item.repo, '.git')
+    const started = (await readRecord(common, identity))!
+    expect(started.pr.number).toBe(0)
+    expect(started.pr.headBranch).toBe('target-branch')
+    expect(gitSync(started.worktree, ['rev-parse', 'HEAD'])).toBe(item.startSha)
+
+    await writeFile(join(started.worktree, 'src/regression.test.ts'), '// regression test\n')
+    expect(await runProve(runtime, { files: ['src/regression.test.ts'] })).toBe(0)
+    await writeFile(join(started.worktree, 'src/app.txt'), 'fixed\n')
+    expect(await runFix(runtime)).toBe(0)
+
     out.length = 0
-
-    expect(await runRevert(runtime)).toBe(0)
-    const record = (await readRecord(common, pr))!
-    expect(record.status).toBe('reverted')
-    const revertSha = record.publish?.revert?.sha
-    expect(revertSha).toBeTruthy()
-    expect(gitSync(item.contribBare, ['rev-parse', 'refs/heads/feature'])).toBe(revertSha)
-    expect(gitSync(item.contribBare, ['rev-parse', `${revertSha}^`])).toBe(fixSha)
-    expect(gitSync(item.contribBare, ['rev-parse', `${revertSha}^{tree}`])).toBe(
-      gitSync(item.repo, ['rev-parse', `${item.startSha}^{tree}`]),
-    )
-    expect(gitSync(item.contribBare, ['log', '-1', '--format=%s', revertSha!])).toContain('revert:')
-    expect(out.join('\n')).toContain(`reverted: contrib/redgreen:feature at ${revertSha}`)
-
-    await expect(runRevert(runtime)).rejects.toThrow(
-      /requires session status published, current status is reverted/,
-    )
-
-    // The cleaned-up worktree allows starting the same PR again.
-    expect(await runStart(runtime, item.prUrl)).toBe(0)
-    const restarted = (await readRecord(common, pr))!
-    expect(restarted.status).toBe('started')
-    expect(gitSync(restarted.worktree, ['rev-parse', 'HEAD'])).toBe(item.startSha)
-  })
-
-  it('resets the worktree when the revert push fails and can retry', async () => {
-    const item = await fixture()
-    await updateFixtureState(item, { pushPermission: true })
-    const { runtime, common, green } = await driveToGreen(item)
     expect(await runPublish(runtime)).toBe(0)
-    const fixSha = green.test.green!.sha
-    const hook = join(item.contribBare, 'hooks', 'pre-receive')
-    await writeFile(hook, '#!/bin/sh\necho denied >&2\nexit 1\n')
-    chmodSync(hook, 0o755)
-
-    await expect(runRevert(runtime)).rejects.toThrow(/git push failed/)
-    const record = (await readRecord(common, pr))!
+    const record = (await readRecord(common, identity))!
     expect(record.status).toBe('published')
-    expect(gitSync(record.worktree, ['rev-parse', 'HEAD'])).toBe(fixSha)
-    expect(gitSync(record.worktree, ['status', '--porcelain'])).toBe('')
+    const forkBranch = `pr-target-branch-${item.startSha.slice(0, 7)}`
+    expect(record.publish).toMatchObject({
+      mode: 'fork',
+      remote: 'maint/redgreen',
+      branch: forkBranch,
+      forkPr: {
+        owner: 'contrib',
+        repo: 'redgreen',
+        number: 12,
+        url: 'https://github.com/contrib/redgreen/pull/12',
+      },
+    })
+    expect(record.comment).toBeUndefined()
+    expect(gitSync(item.forkBare, ['rev-parse', `refs/heads/${forkBranch}`])).toBe(
+      record.test.green!.sha,
+    )
+    const state = await readFixtureState(item)
+    expect(state.forkPrCreated).toMatchObject({
+      repo: 'contrib/redgreen',
+      base: 'target-branch',
+      head: `maint:${forkBranch}`,
+    })
+    expect((state.comments as unknown[] | undefined) ?? []).toHaveLength(0)
+    expect(out.join('\n')).toContain(`published: fork path maint/redgreen:${forkBranch}`)
 
-    await rm(hook, { force: true })
-    expect(await runRevert(runtime)).toBe(0)
-    expect((await readRecord(common, pr))?.status).toBe('reverted')
+    out.length = 0
+    expect(await runStatus(runtime)).toBe(0)
+    expect(out.join('\n')).toContain('CI: none')
+    expect(out.join('\n')).toContain('comment: none')
+    expect(err.join('\n')).toBe('')
   })
+})
 
-  it('refuses to revert when the contributor branch moved', async () => {
-    const item = await fixture()
-    await updateFixtureState(item, { pushPermission: true })
-    const { runtime } = await driveToGreen(item)
-    expect(await runPublish(runtime)).toBe(0)
-
-    const clone = join(item.root, 'clone')
-    gitSync(item.root, ['clone', '-q', '-b', 'feature', item.contribBare, clone])
-    gitSync(clone, ['config', 'user.email', 'x@example.com'])
-    gitSync(clone, ['config', 'user.name', 'X'])
-    await writeFile(join(clone, 'extra.txt'), 'extra\n')
-    gitSync(clone, ['add', '-A'])
-    gitSync(clone, ['commit', '-qm', 'extra'])
-    gitSync(clone, ['push', '-q', 'origin', 'HEAD:refs/heads/feature'])
-
-    await expect(runRevert(runtime)).rejects.toThrow(/not the recorded fix commit/)
-  })
-
-  it('closes the fork PR on the fork path', async () => {
+describe('revert', () => {
+  it('closes the fork PR, cleans up the worktree, and allows restarting the same PR', async () => {
     const item = await fixture()
     const { runtime, common, out } = await driveToGreen(item)
     expect(await runPublish(runtime)).toBe(0)
@@ -450,5 +351,10 @@ describe('revert', () => {
     expect(state.closedPrs).toContain('contrib/redgreen#12')
 
     await expect(runRevert(runtime)).rejects.toThrow(/requires session status published/)
+
+    expect(await runStart(runtime, item.prUrl)).toBe(0)
+    const restarted = (await readRecord(common, pr))!
+    expect(restarted.status).toBe('started')
+    expect(gitSync(restarted.worktree, ['rev-parse', 'HEAD'])).toBe(item.startSha)
   })
 })
